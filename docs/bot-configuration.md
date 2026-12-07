@@ -21,6 +21,37 @@ open **Applications > your application > Bot > Privileged Gateway Intents** and
 enable **Server Members Intent** before enabling welcome messages. Without both
 sides configured, Discord will not deliver member-join events.
 
+## Discord chat
+
+Chat is disabled by default. To try it in a test channel, enable **Message
+Content Intent** under **Applications > your application > Bot > Privileged
+Gateway Intents** in the Discord Developer Portal. Give the bot permission to
+view the channel, read message history, and send messages. Supply these values
+through the runtime configuration and restart the bot:
+
+```dotenv
+Bot__Chat__Enabled=true
+Bot__Chat__ChannelIds__0=<DISCORD-CHANNEL-ID>
+Bot__Chat__OpenCodeGoApiKey=<OPENCODE-GO-API-KEY>
+```
+
+Create an API key in the [OpenCode Console](https://opencode.ai/console) for
+the workspace with your Go subscription. DeepSeek V4.1 Flash requires the
+workspace's **Settings > Privacy > Regions** setting to allow **Global**.
+Keep **Extra Usage** off on the Go page if you want requests to stop at the
+subscription limit. [OpenCode Go settings](https://opencode.ai/docs/console/go/)
+
+Add more channels with `__1`, `__2`, and so on. In an enabled channel, mention
+the bot, reply to it, or try
+`Вот если бы бот мог сказать, стоит ли капитанить Бруно Фернандеша`. Candidate
+messages and the same author's recent exchange when available go to OpenCode
+Go, which serves DeepSeek V4.1 Flash for chat. Let participants know before
+enabling chat in a shared channel.
+
+The bot can check FPL fixtures, form and player availability when needed. It
+reuses FPL data for up to five minutes and limits how often it tries to respond
+in each channel. Generated replies follow the language of the incoming message.
+
 ## Production environment
 
 Supply secrets and deployment-specific identifiers through environment
