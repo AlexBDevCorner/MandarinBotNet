@@ -53,15 +53,19 @@ public sealed partial class DiscordChatHostedService(
             return Task.CompletedTask;
         }
 
-        var addressed = userMessage.ReferencedMessage?.Author.Id == bot.Id ||
+        var referencedMessage = userMessage.ReferencedMessage;
+        var referencedReplyId = userMessage.Type == MessageType.Reply &&
+            (referencedMessage is null || referencedMessage.Author.Id == bot.Id) &&
+            userMessage.Reference?.MessageId is { IsSpecified: true } target ? target.Value : (ulong?)null;
+        var addressed = referencedMessage?.Author.Id == bot.Id ||
             message.MentionedUsers.Any(user => user.Id == bot.Id);
         var text = message.Content
             .Replace(bot.Mention, string.Empty, StringComparison.Ordinal)
             .Replace(FormattableString.Invariant($"<@!{bot.Id}>"), string.Empty, StringComparison.Ordinal)
             .Trim();
-        if (ShouldConsiderReply(text, addressed))
+        if (ShouldConsiderReply(text, addressed || referencedReplyId.HasValue))
         {
-            _queue.Writer.TryWrite(new(userMessage, text, addressed));
+            _queue.Writer.TryWrite(new(userMessage, text, addressed, referencedReplyId));
         }
 
         return Task.CompletedTask;
@@ -81,14 +85,19 @@ public sealed partial class DiscordChatHostedService(
             return;
         }
 
-        _lastAttempt[channelId] = now;
         var key = (channelId, message.Author.Id);
-        var conversation = _history.Get(key, now);
+        var conversation = _history.Get(key, now, incoming.ReferencedReplyId);
+        var addressed = incoming.Addressed || conversation.IsShared;
+        if (!ShouldConsiderReply(incoming.Text, addressed))
+        {
+            return;
+        }
 
+        _lastAttempt[channelId] = now;
         ChatReply? reply;
         try
         {
-            reply = await chatClient.ReplyAsync(incoming.Text, incoming.Addressed, conversation.SessionId,
+            reply = await chatClient.ReplyAsync(incoming.Text, addressed, conversation.SessionId,
                 conversation.Exchanges, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -98,7 +107,7 @@ public sealed partial class DiscordChatHostedService(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Discord chat could not generate a reply in channel {ChannelId}.", channelId);
-            if (incoming.Addressed)
+            if (addressed)
             {
                 await SendReplyAsync(message, "Не получилось ответить. Попробуй ещё раз чуть позже.", cancellationToken);
             }
@@ -106,19 +115,19 @@ public sealed partial class DiscordChatHostedService(
             return;
         }
 
-        if (reply is not null && await SendReplyAsync(message, reply.Text, cancellationToken))
+        if (reply is not null && await SendReplyAsync(message, reply.Text, cancellationToken) is { } replyId)
         {
-            _history.Remember(key, conversation, reply, timeProvider.GetUtcNow());
+            _history.Remember(key, conversation, replyId, reply, timeProvider.GetUtcNow());
         }
     }
 
-    private async Task<bool> SendReplyAsync(SocketUserMessage message, string reply, CancellationToken cancellationToken)
+    private async Task<ulong?> SendReplyAsync(SocketUserMessage message, string reply, CancellationToken cancellationToken)
     {
         try
         {
-            await message.ReplyAsync(reply, allowedMentions: AllowedMentions.None,
+            var sent = await message.ReplyAsync(reply, allowedMentions: AllowedMentions.None,
                 options: new RequestOptions { CancelToken = cancellationToken });
-            return true;
+            return sent.Id;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -127,7 +136,7 @@ public sealed partial class DiscordChatHostedService(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Discord chat could not send a reply in channel {ChannelId}.", message.Channel.Id);
-            return false;
+            return null;
         }
     }
 
@@ -135,5 +144,5 @@ public sealed partial class DiscordChatHostedService(
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 100)]
     private static partial Regex BotReference();
 
-    private sealed record IncomingMessage(SocketUserMessage Message, string Text, bool Addressed);
+    private sealed record IncomingMessage(SocketUserMessage Message, string Text, bool Addressed, ulong? ReferencedReplyId);
 }
