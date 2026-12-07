@@ -42,7 +42,7 @@ public sealed class DiscordChatTests
         var chat = CreateChat(model, lookup);
 
         // Act
-        var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, previous: null, CancellationToken.None);
+        var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, history: [], CancellationToken.None);
 
         // Assert
         (reply?.Text).Should().Be("Я бы рискнул с Бруно: домашний матч против Эвертона.");
@@ -80,7 +80,7 @@ public sealed class DiscordChatTests
         var chat = CreateChat(model, CreateLookup(fplHttp));
 
         // Act
-        var reply = await chat.ReplyAsync("Привет, бот", addressed, SessionId, previous: null, CancellationToken.None);
+        var reply = await chat.ReplyAsync("Привет, бот", addressed, SessionId, history: [], CancellationToken.None);
 
         // Assert
         (reply?.Text).Should().Be(expected);
@@ -102,7 +102,7 @@ public sealed class DiscordChatTests
         var chat = CreateChat(model, CreateLookup(fplHttp), effort);
 
         // Act
-        await chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, previous: null, CancellationToken.None);
+        await chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, history: [], CancellationToken.None);
 
         // Assert
         var request = model.Requests.Should().ContainSingle().Which;
@@ -111,24 +111,29 @@ public sealed class DiscordChatTests
     }
 
     [Test]
-    public async Task ReplyAsync_FollowUp_ReplaysPreviousReasoningWithoutShowingItInDiscordText()
+    public async Task ReplyAsync_FollowUp_ReplaysMultipleExchangesInOrder()
     {
         // Arrange
         using var fplHandler = new FplHandler();
         using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
         using var model = new ModelHandler(
             """{"choices":[{"message":{"role":"assistant","content":"Привет!","reasoning_content":"Respond to the greeting."}}]}""",
-            """{"choices":[{"message":{"role":"assistant","content":"Конечно."}}]}""");
+            """{"choices":[{"message":{"role":"assistant","content":"Конечно.","reasoning_content":"Acknowledge the follow-up."}}]}""",
+            """{"choices":[{"message":{"role":"assistant","content":"Давай сравним."}}]}""");
         var chat = CreateChat(model, CreateLookup(fplHttp));
 
         // Act
-        var previous = await chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, previous: null, CancellationToken.None);
-        await chat.ReplyAsync("Поможешь?", addressedToBot: true, SessionId, previous, CancellationToken.None);
+        var first = await chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+        var second = await chat.ReplyAsync("Поможешь?", addressedToBot: true, SessionId, [first!], CancellationToken.None);
+        await chat.ReplyAsync("Кого капитанить?", addressedToBot: true, SessionId, [first!, second!], CancellationToken.None);
 
         // Assert
-        (previous?.Text).Should().Be("Привет!");
-        var replay = model.Requests[1].GetProperty("messages")[2];
-        replay.GetProperty("reasoning_content").GetString().Should().Be("Respond to the greeting.");
+        (first?.Text).Should().Be("Привет!");
+        var messages = model.Requests[2].GetProperty("messages");
+        messages.EnumerateArray().Skip(1).Select(message => message.GetProperty("content").GetString())
+            .Should().Equal("Привет, бот", "Привет!", "Поможешь?", "Конечно.", "Кого капитанить?");
+        messages[2].GetProperty("reasoning_content").GetString().Should().Be("Respond to the greeting.");
+        messages[4].GetProperty("reasoning_content").GetString().Should().Be("Acknowledge the follow-up.");
     }
 
     [TestCase("Bruno Guimaraes", "Bruno Guimarães Rodriguez Moura")]
@@ -178,7 +183,7 @@ public sealed class DiscordChatTests
         var chat = CreateChat(model, CreateLookup(fplHttp));
 
         // Act
-        var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, previous: null, CancellationToken.None);
+        var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, history: [], CancellationToken.None);
 
         // Assert
         (reply?.Text).Should().StartWith("Не смог проверить календарь.");
@@ -196,7 +201,7 @@ public sealed class DiscordChatTests
         var chat = CreateChat(model, CreateLookup(fplHttp));
 
         // Act
-        Func<Task> respond = () => chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, previous: null, CancellationToken.None);
+        Func<Task> respond = () => chat.ReplyAsync("Привет, бот", addressedToBot: true, SessionId, history: [], CancellationToken.None);
 
         // Assert
         var error = await respond.Should().ThrowAsync<HttpRequestException>();

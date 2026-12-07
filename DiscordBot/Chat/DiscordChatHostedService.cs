@@ -15,9 +15,8 @@ public sealed partial class DiscordChatHostedService(
     ILogger<DiscordChatHostedService> logger) : BackgroundService
 {
     private static readonly TimeSpan ChannelCooldown = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan FollowUpWindow = TimeSpan.FromMinutes(5);
     private readonly Dictionary<ulong, DateTimeOffset> _lastAttempt = [];
-    private readonly Dictionary<ulong, Conversation> _conversations = [];
+    private readonly ChatConversationHistory _history = new();
     private readonly Channel<IncomingMessage> _queue = Channel.CreateBounded<IncomingMessage>(8);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -83,16 +82,14 @@ public sealed partial class DiscordChatHostedService(
         }
 
         _lastAttempt[channelId] = now;
-        var previous = _conversations.TryGetValue(channelId, out var conversation) &&
-            conversation.AuthorId == message.Author.Id && now - conversation.RepliedAt <= FollowUpWindow
-            ? conversation
-            : null;
-        var sessionId = previous?.SessionId ?? Guid.NewGuid();
+        var key = (channelId, message.Author.Id);
+        var conversation = _history.Get(key, now);
 
         ChatReply? reply;
         try
         {
-            reply = await chatClient.ReplyAsync(incoming.Text, incoming.Addressed, sessionId, previous?.Exchange, cancellationToken);
+            reply = await chatClient.ReplyAsync(incoming.Text, incoming.Addressed, conversation.SessionId,
+                conversation.Exchanges, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -111,7 +108,7 @@ public sealed partial class DiscordChatHostedService(
 
         if (reply is not null && await SendReplyAsync(message, reply.Text, cancellationToken))
         {
-            _conversations[channelId] = new(message.Author.Id, timeProvider.GetUtcNow(), sessionId, reply);
+            _history.Remember(key, conversation, reply, timeProvider.GetUtcNow());
         }
     }
 
@@ -139,6 +136,4 @@ public sealed partial class DiscordChatHostedService(
     private static partial Regex BotReference();
 
     private sealed record IncomingMessage(SocketUserMessage Message, string Text, bool Addressed);
-
-    private sealed record Conversation(ulong AuthorId, DateTimeOffset RepliedAt, Guid SessionId, ChatReply Exchange);
 }

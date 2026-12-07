@@ -50,16 +50,16 @@ public sealed class OpenCodeGoChatClient(
         string text,
         bool addressedToBot,
         Guid sessionId,
-        ChatReply? previous,
+        IReadOnlyList<ChatReply> history,
         CancellationToken cancellationToken)
     {
         var responseRule = addressedToBot
             ? "The newest message directly addresses you. Answer it."
             : "If the newest message invites the bot to help, even indirectly, answer it. Otherwise output exactly NO_REPLY and do not call a tool.";
         var messages = new List<ChatMessage> { new("system", $"{Instructions}\n{responseRule}") };
-        if (previous is not null)
+        foreach (var exchange in history)
         {
-            messages.AddRange(previous.Messages);
+            messages.AddRange(exchange.Messages);
         }
 
         var turnStart = messages.Count;
