@@ -62,9 +62,10 @@ public static class MandarinBotServiceCollectionExtensions
 
         services.AddDiscordGateway();
         services.AddSingleton<IFplPlayerLookup, FplPlayerLookup>();
-        services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, client =>
+        services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, (provider, client) =>
         {
-            client.Timeout = TimeSpan.FromSeconds(10);
+            var effort = provider.GetRequiredService<DiscordChatOptions>().ReasoningEffort;
+            client.Timeout = TimeSpan.FromSeconds(effort == ChatReasoningEffort.None ? 10 : 30);
         }).RedactLoggedHeaders(["Authorization"]);
         services.AddSingleton<OpenCodeGoChatClient>();
         services.AddHostedService<DiscordChatHostedService>();

@@ -89,7 +89,7 @@ public sealed partial class DiscordChatHostedService(
             : null;
         var sessionId = previous?.SessionId ?? Guid.NewGuid();
 
-        string? reply;
+        ChatReply? reply;
         try
         {
             reply = await chatClient.ReplyAsync(incoming.Text, incoming.Addressed, sessionId, previous?.Exchange, cancellationToken);
@@ -101,18 +101,17 @@ public sealed partial class DiscordChatHostedService(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Discord chat could not generate a reply in channel {ChannelId}.", channelId);
-            reply = incoming.Addressed ? "Не получилось ответить. Попробуй ещё раз чуть позже." : null;
-            if (reply is not null)
+            if (incoming.Addressed)
             {
-                await SendReplyAsync(message, reply, cancellationToken);
+                await SendReplyAsync(message, "Не получилось ответить. Попробуй ещё раз чуть позже.", cancellationToken);
             }
 
             return;
         }
 
-        if (reply is not null && await SendReplyAsync(message, reply, cancellationToken))
+        if (reply is not null && await SendReplyAsync(message, reply.Text, cancellationToken))
         {
-            _conversations[channelId] = new(message.Author.Id, timeProvider.GetUtcNow(), sessionId, new(incoming.Text, reply));
+            _conversations[channelId] = new(message.Author.Id, timeProvider.GetUtcNow(), sessionId, reply);
         }
     }
 
@@ -141,5 +140,5 @@ public sealed partial class DiscordChatHostedService(
 
     private sealed record IncomingMessage(SocketUserMessage Message, string Text, bool Addressed);
 
-    private sealed record Conversation(ulong AuthorId, DateTimeOffset RepliedAt, Guid SessionId, ChatExchange Exchange);
+    private sealed record Conversation(ulong AuthorId, DateTimeOffset RepliedAt, Guid SessionId, ChatReply Exchange);
 }
