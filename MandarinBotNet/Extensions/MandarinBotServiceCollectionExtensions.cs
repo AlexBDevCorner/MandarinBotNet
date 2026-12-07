@@ -67,6 +67,12 @@ public static class MandarinBotServiceCollectionExtensions
             var effort = provider.GetRequiredService<DiscordChatOptions>().ReasoningEffort;
             client.Timeout = TimeSpan.FromSeconds(effort == ChatReasoningEffort.None ? 10 : 30);
         }).RedactLoggedHeaders(["Authorization"]);
+        services.AddHttpClient(TavilyWebSearchClient.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(12);
+            client.MaxResponseContentBufferSize = 128 * 1024;
+        }).RedactLoggedHeaders(["Authorization"]);
+        services.AddSingleton<TavilyWebSearchClient>();
         services.AddSingleton<OpenCodeGoChatClient>();
         services.AddHostedService<DiscordChatHostedService>();
 

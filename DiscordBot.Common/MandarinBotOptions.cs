@@ -33,6 +33,8 @@ public sealed class DiscordChatOptions
 
     public string OpenCodeGoApiKey { get; init; } = string.Empty;
 
+    public string TavilyApiKey { get; init; } = string.Empty;
+
     public ChatReasoningEffort ReasoningEffort { get; init; } = ChatReasoningEffort.Low;
 }
 

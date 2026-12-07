@@ -19,6 +19,12 @@ public sealed class DiscordChatTests
             {"id":"call_1","type":"function","function":{"name":"lookup_fpl_player","arguments":"{\"player_name\":\"Bruno Fernandes\"}"}}
         ]}}]}
         """;
+    private const string CitySearch = "Premier League Manchester City disciplinary case latest official update";
+    private const string FollowUpSearch = "Manchester City disciplinary case independent commission statement";
+    private const string CitySearchResult = """
+        {"results":[{"title":"Case update","url":"https://league.test/case-update",
+        "content":"The commission has not yet published a decision.","published_date":"2026-12-05"}]}
+        """;
     [TestCase(BrunoMessage, false, true)]
     [TestCase("Кого капитанить?", true, true)]
     [TestCase("Бруно наконец-то выстрелит", false, false)]
@@ -53,8 +59,10 @@ public sealed class DiscordChatTests
         firstRequest.GetProperty("thinking").GetProperty("type").GetString().Should().Be("enabled");
         firstRequest.GetProperty("reasoning_effort").GetString().Should().Be("low");
         firstRequest.GetProperty("messages")[1].GetProperty("content").GetString().Should().Be(BrunoMessage);
+        firstRequest.GetProperty("tools").EnumerateArray().Should().ContainSingle()
+            .Which.GetProperty("function").GetProperty("name").GetString().Should().Be("lookup_fpl_player");
         var finalRequest = model.Requests[1];
-        finalRequest.GetProperty("tool_choice").GetString().Should().Be("none");
+        finalRequest.GetProperty("tool_choice").GetString().Should().Be("auto");
         finalRequest.GetProperty("messages")[2].GetProperty("reasoning_content").GetString().Should().Be("Check the player fixture.");
         var toolMessage = finalRequest.GetProperty("messages")[3];
         toolMessage.GetProperty("tool_call_id").GetString().Should().Be("call_1");
@@ -65,6 +73,94 @@ public sealed class DiscordChatTests
         player.GetProperty("fplForm").GetString().Should().Be("5.6");
         player.GetProperty("fixtures")[0].GetProperty("opponent").GetString().Should().Be("Everton");
         player.GetProperty("fixtures")[0].GetProperty("isHome").GetBoolean().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReplyAsync_MixedQuestion_UsesFplFactsAndMultipleWebSearches()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
+        using var search = new SearchHandler(CitySearchResult);
+        using var model = new ModelHandler(BrunoToolCall,
+            SearchCompletion((CitySearch, "case_1")),
+            SearchCompletion((FollowUpSearch, "case_2")),
+            """
+            {"choices":[{"message":{"role":"assistant","content":"I'd keep Bruno. See the [case update](https://league.test/case-update)."}}]}
+            """);
+        var chat = CreateChat(model, CreateLookup(fplHttp), searchHandler: search);
+
+        // Act
+        var reply = await chat.ReplyAsync("Should I keep Bruno? Any update on City's case?", addressedToBot: true,
+            SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        (reply?.Text).Should().Contain("https://league.test/case-update");
+        fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/?event=12");
+        search.Queries.Should().Equal(CitySearch, FollowUpSearch);
+        model.Requests[0].GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("function").GetProperty("name").GetString())
+            .Should().Equal("lookup_fpl_player", "search_web");
+        model.Requests[2].GetProperty("tool_choice").GetString().Should().Be("auto");
+        var messages = model.Requests[3].GetProperty("messages").EnumerateArray().ToArray();
+        messages.Where(message => message.GetProperty("role").GetString() == "tool")
+            .Select(message => message.GetProperty("tool_call_id").GetString())
+            .Should().Equal("call_1", "case_1", "case_2");
+        using var evidence = JsonDocument.Parse(messages[^1].GetProperty("content").GetString()!);
+        var source = evidence.RootElement.GetProperty("results")[0];
+        source.GetProperty("url").GetString().Should().Be("https://league.test/case-update");
+        source.GetProperty("content").GetString().Should().Be("The commission has not yet published a decision.");
+        source.GetProperty("published_date").GetString().Should().Be("2026-12-05");
+    }
+
+    [Test]
+    public async Task ReplyAsync_WebSearchUnavailable_AllowsAnAnswerWithUncertainty()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var search = new SearchHandler("{}") { StatusCode = HttpStatusCode.TooManyRequests };
+        using var model = new ModelHandler(SearchCompletion((CitySearch, "case_1")),
+            """{"choices":[{"message":{"role":"assistant","content":"I couldn't verify the status of the case."}}]}""");
+        var chat = CreateChat(model, CreateLookup(fplHttp), searchHandler: search);
+
+        // Act
+        var reply = await chat.ReplyAsync("What's the latest on City's case?", addressedToBot: true,
+            SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        (reply?.Text).Should().Be("I couldn't verify the status of the case.");
+        model.Requests[1].GetProperty("messages")[3].GetProperty("content").GetString()
+            .Should().Contain("Web search is temporarily unavailable.");
+    }
+
+    [Test]
+    public async Task ReplyAsync_ResearchCallBudgetExhausted_RequestsFinalAnswerWithCollectedEvidence()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var search = new SearchHandler(CitySearchResult);
+        var searches = Enumerable.Range(1, 13).Select(index => (
+            FormattableString.Invariant($"{CitySearch} {index}"),
+            FormattableString.Invariant($"case_{index}"))).ToArray();
+        using var model = new ModelHandler(SearchCompletion(searches),
+            """{"choices":[{"message":{"role":"assistant","content":"Here is what I could verify."}}]}""");
+        var chat = CreateChat(model, CreateLookup(fplHttp), searchHandler: search);
+
+        // Act
+        var reply = await chat.ReplyAsync("What's the latest on City's case?", addressedToBot: true,
+            SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        (reply?.Text).Should().Be("Here is what I could verify.");
+        search.Queries.Should().HaveCount(12);
+        var finalRequest = model.Requests[1];
+        finalRequest.GetProperty("tool_choice").GetString().Should().Be("none");
+        var toolMessages = finalRequest.GetProperty("messages").EnumerateArray().Skip(3).ToArray();
+        toolMessages.Should().HaveCount(13);
+        toolMessages[^1].GetProperty("tool_call_id").GetString().Should().Be("case_13");
+        toolMessages[^1].GetProperty("content").GetString().Should().Contain("research budget was reached");
     }
 
     [TestCase("NO_REPLY", false, null)]
@@ -213,12 +309,38 @@ public sealed class DiscordChatTests
     private static OpenCodeGoChatClient CreateChat(
         HttpMessageHandler handler,
         IFplPlayerLookup lookup,
-        ChatReasoningEffort effort = ChatReasoningEffort.Low) =>
-        new(new ModelClientFactory(handler), new DiscordChatOptions
+        ChatReasoningEffort effort = ChatReasoningEffort.Low,
+        HttpMessageHandler? searchHandler = null)
+    {
+        var factory = new ChatClientFactory(handler, searchHandler);
+        var options = new DiscordChatOptions
         {
             OpenCodeGoApiKey = "test-opencode-go-key",
+            TavilyApiKey = searchHandler is null ? string.Empty : "test-tavily-key",
             ReasoningEffort = effort
-        }, lookup);
+        };
+        return new(factory, options, lookup, new TavilyWebSearchClient(factory, options, NullLogger<TavilyWebSearchClient>.Instance));
+    }
+
+    private static string SearchCompletion(params (string Query, string Id)[] searches) => JsonSerializer.Serialize(new
+    {
+        choices = new[]
+        {
+            new
+            {
+                message = new
+                {
+                    role = "assistant",
+                    tool_calls = searches.Select(search => new
+                    {
+                        id = search.Id,
+                        type = "function",
+                        function = new { name = "search_web", arguments = JsonSerializer.Serialize(new { query = search.Query }) }
+                    })
+                }
+            }
+        }
+    });
 
     private static FplPlayerLookup CreateLookup(HttpClient client) =>
         new(new FantasyPremierLeagueClient(client, new FantasyPremierLeagueOptions(), NullLogger<FantasyPremierLeagueClient>.Instance),
@@ -229,9 +351,33 @@ public sealed class DiscordChatTests
         Content = new StringContent(json, Encoding.UTF8, "application/json")
     };
 
-    private sealed class ModelClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    private sealed class ChatClientFactory(HttpMessageHandler model, HttpMessageHandler? search) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+        public HttpClient CreateClient(string name) => name switch
+        {
+            OpenCodeGoChatClient.HttpClientName => new(model, disposeHandler: false),
+            TavilyWebSearchClient.HttpClientName when search is not null => new(search, disposeHandler: false),
+            _ => throw new InvalidOperationException($"Unexpected client {name}.")
+        };
+    }
+
+    private sealed class SearchHandler(string responseBody) : HttpMessageHandler
+    {
+        public List<string> Queries { get; } = [];
+
+        public HttpStatusCode StatusCode { get; init; } = HttpStatusCode.OK;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.RequestUri!.AbsoluteUri.Should().Be("https://api.tavily.com/search");
+            request.Headers.Authorization!.Scheme.Should().Be("Bearer");
+            request.Headers.Authorization.Parameter.Should().Be("test-tavily-key");
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Queries.Add(json.RootElement.GetProperty("query").GetString()!);
+            var response = JsonResponse(responseBody);
+            response.StatusCode = StatusCode;
+            return response;
+        }
     }
 
     private sealed class ModelHandler(params string[] responses) : HttpMessageHandler

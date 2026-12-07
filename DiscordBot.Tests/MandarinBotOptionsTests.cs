@@ -29,6 +29,7 @@ public sealed class MandarinBotOptionsTests
             .Be(DiscordCommandRegistrationMode.Disabled);
         options.WelcomeMessages.Enabled.Should().BeFalse();
         options.Chat.Enabled.Should().BeFalse();
+        options.Chat.TavilyApiKey.Should().BeEmpty();
         options.Chat.ReasoningEffort.Should().Be(ChatReasoningEffort.Low);
         new NotificationTargetOptions().MentionEveryone.Should().BeFalse();
         options.Schedules.FplGameweekRecap.Enabled.Should().BeFalse();
@@ -47,6 +48,30 @@ public sealed class MandarinBotOptionsTests
             FantasyPremierLeagueOptions.DefaultSignificantLiveRankChange);
         options.FantasyPremierLeague.AutomaticSubstitutionHighlightPoints.Should().Be(
             FantasyPremierLeagueOptions.DefaultAutomaticSubstitutionHighlightPoints);
+    }
+
+    [Test]
+    public void Validate_WebSearchKeyWithWhitespace_ReturnsActionablePath()
+    {
+        // Arrange
+        var options = new MandarinBotOptions
+        {
+            Discord = new DiscordOptions { Token = "test-token" },
+            Chat = new DiscordChatOptions
+            {
+                Enabled = true,
+                OpenCodeGoApiKey = "test-api-key",
+                ChannelIds = [42UL],
+                TavilyApiKey = "invalid key"
+            }
+        };
+        var validator = new MandarinBotOptionsValidator(requireOperationalConfiguration: false);
+
+        // Act
+        var result = validator.Validate(null, options);
+
+        // Assert
+        result.Failures.Should().Contain(failure => failure.Contains("Bot:Chat:TavilyApiKey"));
     }
 
     [TestCase("", 42UL, ChatReasoningEffort.Low, "Bot:Chat:OpenCodeGoApiKey")]

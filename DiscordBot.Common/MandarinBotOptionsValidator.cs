@@ -37,6 +37,12 @@ public sealed class MandarinBotOptionsValidator(bool requireOperationalConfigura
                 failures.Add("Bot:Chat:OpenCodeGoApiKey is required when chat is enabled. Supply it through Bot__Chat__OpenCodeGoApiKey or another secret provider.");
             }
 
+            if (options.Chat.TavilyApiKey is { } tavilyApiKey &&
+                tavilyApiKey.Any(character => character is <= ' ' or > '~'))
+            {
+                failures.Add("Bot:Chat:TavilyApiKey must be supplied without whitespace or control characters.");
+            }
+
             if (options.Chat.ChannelIds is not { Count: > 0 } || options.Chat.ChannelIds.Contains(0UL))
             {
                 failures.Add("Bot:Chat:ChannelIds must contain valid Discord channel IDs when chat is enabled.");
