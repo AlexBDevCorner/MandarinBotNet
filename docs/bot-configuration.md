@@ -44,10 +44,14 @@ subscription limit. [OpenCode Go settings](https://opencode.ai/docs/console/go/)
 
 Add more channels with `__1`, `__2`, and so on. In an enabled channel, mention
 the bot, reply to it, or try
-`Вот если бы бот мог сказать, стоит ли капитанить Бруно Фернандеша`. Candidate
-messages and up to 12 recent exchanges with the same author in that channel go
-to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation history
-expires 45 minutes after the last bot reply and clears when the bot restarts.
+`Вот если бы бот мог сказать, стоит ли капитанить Бруно Фернандеша`. Standalone
+messages use the author's own history in that channel. Anyone in the channel can
+continue a shared conversation by replying directly to one of the bot's answers
+in that chain. The first answer and its prompt start the shared history.
+
+Candidate messages and up to 12 recent exchanges from the matching conversation
+go to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation
+history expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
 The bot can check FPL fixtures, form, current player prices and availability. It
