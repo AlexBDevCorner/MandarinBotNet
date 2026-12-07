@@ -45,9 +45,10 @@ subscription limit. [OpenCode Go settings](https://opencode.ai/docs/console/go/)
 Add more channels with `__1`, `__2`, and so on. In an enabled channel, mention
 the bot, reply to it, or try
 `Вот если бы бот мог сказать, стоит ли капитанить Бруно Фернандеша`. Candidate
-messages and the same author's recent exchange when available go to OpenCode
-Go, which serves DeepSeek V4.1 Flash for chat. Let participants know before
-enabling chat in a shared channel.
+messages and up to 12 recent exchanges with the same author in that channel go
+to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation history
+expires 45 minutes after the last bot reply and clears when the bot restarts.
+Let participants know before enabling chat in a shared channel.
 
 The bot can check FPL fixtures, form and player availability when needed. It
 reuses FPL data for up to five minutes and limits how often it tries to respond
