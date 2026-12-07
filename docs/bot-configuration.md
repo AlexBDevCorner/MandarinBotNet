@@ -53,6 +53,15 @@ Let participants know before enabling chat in a shared channel.
 The bot can check FPL fixtures, form and player availability when needed. It
 reuses FPL data for up to five minutes and limits how often it tries to respond
 in each channel. Generated replies follow the language of the incoming message.
+
+Set `Bot__Chat__TavilyApiKey` in runtime configuration to enable public web
+search. The bot sends focused search queries to Tavily and can cite the results
+in Discord. A reply can combine FPL lookups with follow-up web searches. The
+research phase runs for up to two minutes or 12 tool calls across both tools,
+with time for a final answer using the evidence gathered. Tell participants
+that public search queries may be sent to Tavily when enabling web search.
+[Tavily Search documentation](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+
 Thinking defaults to `Low`. Set `Bot__Chat__ReasoningEffort` to `High` or `Max`
 for more reasoning, or `None` to turn thinking off. Higher effort can use more
 of your Go allowance and take longer to answer.
