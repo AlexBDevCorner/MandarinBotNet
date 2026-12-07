@@ -50,7 +50,7 @@ to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation history
 expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
-The bot can check FPL fixtures, form and player availability when needed. It
+The bot can check FPL fixtures, form, current player prices and availability. It
 reuses FPL data for up to five minutes and limits how often it tries to respond
 in each channel. Generated replies follow the language of the incoming message.
 

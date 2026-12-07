@@ -48,36 +48,49 @@ public sealed class FplPlayerLookup(
                 : bootstrap.Events.Where(candidate => candidate.DeadlineTimeEpoch > now)
                     .MinBy(candidate => candidate.DeadlineTimeEpoch);
 
+            var player = matches[0];
+            FplPlayerFixture[] playerFixtures = [];
+            string? problem = null;
             if (target is null)
             {
-                return new(null, "The requested gameweek or next deadline is unavailable.");
+                problem = "The requested gameweek or next deadline is unavailable.";
             }
-
-            var player = matches[0];
-            var fixtures = await GetFixturesAsync(target.Id, cancellationToken);
-            var playerFixtures = fixtures
-                .Where(fixture => fixture.HomeTeamId == player.TeamId || fixture.AwayTeamId == player.TeamId)
-                .Select(fixture =>
+            else
+            {
+                try
                 {
-                    var isHome = fixture.HomeTeamId == player.TeamId;
-                    var opponentId = isHome ? fixture.AwayTeamId : fixture.HomeTeamId;
-                    var difficulty = isHome ? fixture.HomeTeamDifficulty : fixture.AwayTeamDifficulty;
-                    return new FplPlayerFixture(
-                        FindTeam(bootstrap, opponentId), isHome, difficulty is >= 1 and <= 5 ? difficulty : null);
-                })
-                .ToArray();
+                    var fixtures = await GetFixturesAsync(target.Id, cancellationToken);
+                    playerFixtures = fixtures
+                        .Where(fixture => fixture.HomeTeamId == player.TeamId || fixture.AwayTeamId == player.TeamId)
+                        .Select(fixture =>
+                        {
+                            var isHome = fixture.HomeTeamId == player.TeamId;
+                            var opponentId = isHome ? fixture.AwayTeamId : fixture.HomeTeamId;
+                            var difficulty = isHome ? fixture.HomeTeamDifficulty : fixture.AwayTeamDifficulty;
+                            return new FplPlayerFixture(
+                                FindTeam(bootstrap, opponentId), isHome, difficulty is >= 1 and <= 5 ? difficulty : null);
+                        })
+                        .ToArray();
+                }
+                catch (FantasyPremierLeagueApiException exception)
+                {
+                    logger.LogWarning(exception, "The FPL fixture lookup for Discord chat failed for gameweek {Gameweek}.", target.Id);
+                    problem = "FPL fixtures are temporarily unavailable.";
+                }
+            }
 
             var name = FullName(player);
             return new(new FplPlayerFacts(
                 name.Length == 0 ? player.WebName : name,
                 FindTeam(bootstrap, player.TeamId),
-                target.Id,
-                target.DeadlineTimeEpoch,
+                target?.Id,
+                target?.DeadlineTimeEpoch,
                 player.Status,
                 player.ChanceOfPlayingNextRound,
                 player.News,
                 player.Form,
-                playerFixtures));
+                player.NowCost > 0 ? player.NowCost / 10m : null,
+                playerFixtures), problem);
         }
         catch (FantasyPremierLeagueApiException exception)
         {

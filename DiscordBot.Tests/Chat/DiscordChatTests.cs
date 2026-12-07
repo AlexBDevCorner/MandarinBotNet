@@ -71,6 +71,7 @@ public sealed class DiscordChatTests
         player.GetProperty("name").GetString().Should().Be("Bruno Borges Fernandes");
         player.GetProperty("gameweek").GetInt32().Should().Be(12);
         player.GetProperty("fplForm").GetString().Should().Be("5.6");
+        player.GetProperty("currentPriceMillions").GetDecimal().Should().Be(9.3m);
         player.GetProperty("fixtures")[0].GetProperty("opponent").GetString().Should().Be("Everton");
         player.GetProperty("fixtures")[0].GetProperty("isHome").GetBoolean().Should().BeTrue();
     }
@@ -266,6 +267,40 @@ public sealed class DiscordChatTests
         handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/?event=12");
     }
 
+    [TestCase(38, false, "The requested gameweek or next deadline is unavailable.")]
+    [TestCase(12, true, "FPL fixtures are temporarily unavailable.")]
+    public async Task FindAsync_FixturesUnavailable_StillReturnsCurrentPrice(int gameweek, bool failFixtures, string expectedProblem)
+    {
+        // Arrange
+        using var handler = new FplHandler(failFixtures: failFixtures);
+        using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = CreateLookup(client);
+
+        // Act
+        var result = await lookup.FindAsync("Bruno Fernandes", gameweek, CancellationToken.None);
+
+        // Assert
+        (result.Player?.CurrentPriceMillions).Should().Be(9.3m);
+        result.Player!.Fixtures.Should().BeEmpty();
+        result.Problem.Should().Be(expectedProblem);
+    }
+
+    [Test]
+    public async Task FindAsync_PriceMissingFromFpl_LeavesPriceUnknown()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = CreateLookup(client);
+
+        // Act
+        var result = await lookup.FindAsync("Gabriel Jesus", gameweek: null, CancellationToken.None);
+
+        // Assert
+        result.Player.Should().NotBeNull();
+        result.Player!.CurrentPriceMillions.Should().BeNull();
+    }
+
     [Test]
     public async Task ReplyAsync_FplUnavailable_AllowsAConditionalAnswer()
     {
@@ -401,7 +436,7 @@ public sealed class DiscordChatTests
         }
     }
 
-    private sealed class FplHandler(bool fail = false) : HttpMessageHandler
+    private sealed class FplHandler(bool fail = false, bool failFixtures = false) : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
 
@@ -409,7 +444,7 @@ public sealed class DiscordChatTests
         {
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add(path);
-            if (fail)
+            if (fail || (failFixtures && path.StartsWith("/api/fixtures/", StringComparison.Ordinal)))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             }
@@ -418,7 +453,7 @@ public sealed class DiscordChatTests
             {
                 "/api/bootstrap-static/" => JsonResponse("""
                     {"events":[{"id":11,"deadline_time_epoch":10},{"id":12,"deadline_time_epoch":1000}],
-                     "elements":[{"id":426,"team":1,"web_name":"B.Fernandes","first_name":"Bruno","second_name":"Borges Fernandes","form":"5.6","status":"a"},
+                     "elements":[{"id":426,"team":1,"web_name":"B.Fernandes","first_name":"Bruno","second_name":"Borges Fernandes","form":"5.6","status":"a","now_cost":93},
                                  {"id":525,"team":2,"web_name":"Fernandes","first_name":"Mateus","second_name":"Fernandes","form":"4.2","status":"a"},
                                  {"id":452,"team":1,"web_name":"Bruno G.","first_name":"Bruno","second_name":"Guimarães Rodriguez Moura"},
                                  {"id":27,"team":1,"web_name":"G.Jesus","first_name":"Gabriel","second_name":"Fernando de Jesus"}],

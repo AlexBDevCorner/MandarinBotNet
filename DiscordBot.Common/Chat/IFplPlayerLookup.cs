@@ -10,12 +10,13 @@ public sealed record FplPlayerLookupResult(FplPlayerFacts? Player, string? Probl
 public sealed record FplPlayerFacts(
     string Name,
     string? Team,
-    int Gameweek,
-    long DeadlineUnixSeconds,
+    int? Gameweek,
+    long? DeadlineUnixSeconds,
     string CurrentStatus,
     int? ChanceOfPlayingNextRound,
     string CurrentNews,
     string? FplForm,
+    decimal? CurrentPriceMillions,
     IReadOnlyList<FplPlayerFixture> Fixtures);
 
 public sealed record FplPlayerFixture(string? Opponent, bool IsHome, int? Difficulty);
