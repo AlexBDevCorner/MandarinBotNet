@@ -28,6 +28,7 @@ public sealed class MandarinBotOptionsTests
         options.Discord.Commands.RegistrationMode.Should()
             .Be(DiscordCommandRegistrationMode.Disabled);
         options.WelcomeMessages.Enabled.Should().BeFalse();
+        options.Chat.Enabled.Should().BeFalse();
         new NotificationTargetOptions().MentionEveryone.Should().BeFalse();
         options.Schedules.FplGameweekRecap.Enabled.Should().BeFalse();
         options.Schedules.FplLiveInsights.Enabled.Should().BeFalse();
@@ -45,6 +46,25 @@ public sealed class MandarinBotOptionsTests
             FantasyPremierLeagueOptions.DefaultSignificantLiveRankChange);
         options.FantasyPremierLeague.AutomaticSubstitutionHighlightPoints.Should().Be(
             FantasyPremierLeagueOptions.DefaultAutomaticSubstitutionHighlightPoints);
+    }
+
+    [TestCase("", 42UL, "Bot:Chat:OpenCodeGoApiKey")]
+    [TestCase("test-api-key", 0UL, "Bot:Chat:ChannelIds")]
+    public void Validate_EnabledChatWithMissingSetting_ReturnsActionablePath(string apiKey, ulong channelId, string expectedPath)
+    {
+        // Arrange
+        var options = new MandarinBotOptions
+        {
+            Discord = new DiscordOptions { Token = "test-token" },
+            Chat = new DiscordChatOptions { Enabled = true, OpenCodeGoApiKey = apiKey, ChannelIds = [channelId] }
+        };
+        var validator = new MandarinBotOptionsValidator(requireOperationalConfiguration: false);
+
+        // Act
+        var result = validator.Validate(null, options);
+
+        // Assert
+        result.Failures.Should().Contain(failure => failure.Contains(expectedPath));
     }
 
     [Test]

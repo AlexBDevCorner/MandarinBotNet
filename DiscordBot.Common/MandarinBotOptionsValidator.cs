@@ -30,6 +30,19 @@ public sealed class MandarinBotOptionsValidator(bool requireOperationalConfigura
                 "Bot:Discord:Commands:GuildId must contain a Discord guild ID when RegistrationMode is Guild.");
         }
 
+        if (options.Chat.Enabled)
+        {
+            if (string.IsNullOrWhiteSpace(options.Chat.OpenCodeGoApiKey))
+            {
+                failures.Add("Bot:Chat:OpenCodeGoApiKey is required when chat is enabled. Supply it through Bot__Chat__OpenCodeGoApiKey or another secret provider.");
+            }
+
+            if (options.Chat.ChannelIds is not { Count: > 0 } || options.Chat.ChannelIds.Contains(0UL))
+            {
+                failures.Add("Bot:Chat:ChannelIds must contain valid Discord channel IDs when chat is enabled.");
+            }
+        }
+
         ValidateTimeZone(options.Schedules.TimeZoneId, failures);
         ValidateSchedule(
             "Bot:Schedules:PremierLeagueNotifications",

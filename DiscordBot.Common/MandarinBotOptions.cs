@@ -8,6 +8,8 @@ public sealed class MandarinBotOptions
 
     public DiscordOptions Discord { get; init; } = new();
 
+    public DiscordChatOptions Chat { get; init; } = new();
+
     public FantasyPremierLeagueOptions FantasyPremierLeague { get; init; } = new();
 
     public UclFantasyOptions UclFantasy { get; init; } = new();
@@ -21,6 +23,15 @@ public sealed class MandarinBotOptions
     public WelcomeMessageOptions WelcomeMessages { get; init; } = new();
 
     public AutonomousWorkDispatcherOptions AutonomousWorkDispatcher { get; init; } = new();
+}
+
+public sealed class DiscordChatOptions
+{
+    public bool Enabled { get; init; }
+
+    public List<ulong> ChannelIds { get; init; } = [];
+
+    public string OpenCodeGoApiKey { get; init; } = string.Empty;
 }
 
 public sealed class DiscordOptions

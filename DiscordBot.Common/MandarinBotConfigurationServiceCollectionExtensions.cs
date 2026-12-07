@@ -32,6 +32,11 @@ public static class MandarinBotConfigurationServiceCollectionExtensions
             services => services
                 .GetRequiredService<IOptions<MandarinBotOptions>>()
                 .Value
+                .Chat);
+        services.AddSingleton(
+            services => services
+                .GetRequiredService<IOptions<MandarinBotOptions>>()
+                .Value
                 .FantasyPremierLeague);
         services.AddSingleton(
             services => services

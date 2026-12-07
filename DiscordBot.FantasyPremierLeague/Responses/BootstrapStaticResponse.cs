@@ -10,6 +10,17 @@ public sealed class BootstrapStaticResponse
     [JsonPropertyName("elements")]
     public List<PremierLeagueElement> Elements { get; init; } = [];
 
+    [JsonPropertyName("teams")]
+    public List<PremierLeagueTeam> Teams { get; init; } = [];
+}
+
+public sealed class PremierLeagueTeam
+{
+    [JsonPropertyName("id")]
+    public int Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
 }
 
 public sealed class PremierLeagueEvent
@@ -43,6 +54,15 @@ public sealed class PremierLeagueElement
 
     [JsonPropertyName("web_name")]
     public string WebName { get; init; } = string.Empty;
+
+    [JsonPropertyName("first_name")]
+    public string FirstName { get; init; } = string.Empty;
+
+    [JsonPropertyName("second_name")]
+    public string SecondName { get; init; } = string.Empty;
+
+    [JsonPropertyName("form")]
+    public string? Form { get; init; }
 
     [JsonPropertyName("now_cost")]
     public int NowCost { get; init; }

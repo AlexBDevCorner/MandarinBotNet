@@ -1,5 +1,6 @@
 using DiscordBot;
 using DiscordBot.BenchWarming;
+using DiscordBot.Chat;
 using DiscordBot.Commands;
 using DiscordBot.Deadlines;
 using DiscordBot.FantasyPremierLeague;
@@ -60,6 +61,13 @@ public static class MandarinBotServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddDiscordGateway();
+        services.AddSingleton<IFplPlayerLookup, FplPlayerLookup>();
+        services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+        }).RedactLoggedHeaders(["Authorization"]);
+        services.AddSingleton<OpenCodeGoChatClient>();
+        services.AddHostedService<DiscordChatHostedService>();
 
         services.AddSingleton<DiscordConnectionReadiness>();
         services.AddSingleton<IDiscordConnectionReadiness>(
