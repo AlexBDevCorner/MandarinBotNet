@@ -46,11 +46,11 @@ public sealed class OpenCodeGoChatClient(
         }}]
         """);
 
-    internal async Task<string?> ReplyAsync(
+    internal async Task<ChatReply?> ReplyAsync(
         string text,
         bool addressedToBot,
         Guid sessionId,
-        ChatExchange? previous,
+        ChatReply? previous,
         CancellationToken cancellationToken)
     {
         var responseRule = addressedToBot
@@ -59,17 +59,17 @@ public sealed class OpenCodeGoChatClient(
         var messages = new List<ChatMessage> { new("system", $"{Instructions}\n{responseRule}") };
         if (previous is not null)
         {
-            messages.Add(new("user", previous.UserMessage));
-            messages.Add(new("assistant", previous.BotReply));
+            messages.AddRange(previous.Messages);
         }
 
+        var turnStart = messages.Count;
         messages.Add(new("user", text));
         using var client = httpClientFactory.CreateClient(HttpClientName);
         var reply = await CompleteAsync(client, messages, sessionId, allowLookup: true, cancellationToken);
 
         if (reply.ToolCalls is { Length: > 0 } calls)
         {
-            messages.Add(new("assistant", reply.Content, calls));
+            messages.Add(reply);
             for (var index = 0; index < calls.Length; index++)
             {
                 var call = calls[index];
@@ -93,7 +93,9 @@ public sealed class OpenCodeGoChatClient(
             throw new InvalidDataException("OpenCode Go returned no reply text.");
         }
 
-        return answer.Length <= MaxReplyLength ? answer : string.Concat(answer.AsSpan(0, MaxReplyLength - 1), "…");
+        messages.Add(reply);
+        var replyText = answer.Length <= MaxReplyLength ? answer : string.Concat(answer.AsSpan(0, MaxReplyLength - 1), "…");
+        return new(replyText, messages.GetRange(turnStart, messages.Count - turnStart));
     }
 
     private async Task<ChatMessage> CompleteAsync(
@@ -107,12 +109,20 @@ public sealed class OpenCodeGoChatClient(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.OpenCodeGoApiKey);
         request.Headers.UserAgent.ParseAdd("MandarinBotNet/1.0");
         request.Headers.Add("x-opencode-session", sessionId.ToString("N"));
+        var effort = options.ReasoningEffort;
         request.Content = JsonContent.Create(new
         {
             model = "deepseek-v4.1-flash",
             messages,
-            thinking = new { type = "disabled" },
-            max_tokens = 250,
+            thinking = new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
+            reasoning_effort = effort.ToString().ToLowerInvariant(),
+            max_tokens = effort switch
+            {
+                ChatReasoningEffort.None => 250,
+                ChatReasoningEffort.Low => 2048,
+                ChatReasoningEffort.High => 4096,
+                _ => 8192
+            },
             tools = Tools,
             tool_choice = allowLookup ? "auto" : "none"
         }, options: JsonOptions);
@@ -164,17 +174,18 @@ public sealed class OpenCodeGoChatClient(
 
     private sealed record ChatChoice(ChatMessage? Message);
 
-    private sealed record ChatMessage(
-        string Role,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Content,
-        [property: JsonPropertyName("tool_calls")] ToolCall[]? ToolCalls = null,
-        [property: JsonPropertyName("tool_call_id")] string? ToolCallId = null);
-
-    private sealed record ToolCall(string Id, string Type, ToolFunction? Function);
-
-    private sealed record ToolFunction(string Name, string? Arguments);
-
     private sealed record LookupArguments([property: JsonPropertyName("player_name")] string? PlayerName, int? Gameweek);
 }
 
-internal sealed record ChatExchange(string UserMessage, string BotReply);
+internal sealed record ChatReply(string Text, IReadOnlyList<ChatMessage> Messages);
+
+internal sealed record ChatMessage(
+    string Role,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Content,
+    [property: JsonPropertyName("tool_calls")] ToolCall[]? ToolCalls = null,
+    [property: JsonPropertyName("tool_call_id")] string? ToolCallId = null,
+    [property: JsonPropertyName("reasoning_content")] string? ReasoningContent = null);
+
+internal sealed record ToolCall(string Id, string Type, ToolFunction? Function);
+
+internal sealed record ToolFunction(string Name, string? Arguments);

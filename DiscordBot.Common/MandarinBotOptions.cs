@@ -32,6 +32,16 @@ public sealed class DiscordChatOptions
     public List<ulong> ChannelIds { get; init; } = [];
 
     public string OpenCodeGoApiKey { get; init; } = string.Empty;
+
+    public ChatReasoningEffort ReasoningEffort { get; init; } = ChatReasoningEffort.Low;
+}
+
+public enum ChatReasoningEffort
+{
+    None,
+    Low,
+    High,
+    Max
 }
 
 public sealed class DiscordOptions

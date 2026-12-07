@@ -41,6 +41,11 @@ public sealed class MandarinBotOptionsValidator(bool requireOperationalConfigura
             {
                 failures.Add("Bot:Chat:ChannelIds must contain valid Discord channel IDs when chat is enabled.");
             }
+
+            if (!Enum.IsDefined(options.Chat.ReasoningEffort))
+            {
+                failures.Add("Bot:Chat:ReasoningEffort must be None, Low, High, or Max.");
+            }
         }
 
         ValidateTimeZone(options.Schedules.TimeZoneId, failures);

@@ -27,8 +27,15 @@ public sealed class FplPlayerLookup(
                 Matches(player.WebName, playerName) ||
                 Matches(player.SecondName, playerName) ||
                 Matches(FullName(player), playerName) ||
-                Matches($"{player.FirstName.Split(' ', 2)[0]} {player.SecondName}".Trim(), playerName))
+                Matches($"{FirstName(player)} {player.SecondName}".Trim(), playerName))
                 .Take(2).ToArray();
+
+            if (matches.Length == 0 && playerName.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var first, var surname])
+            {
+                matches = bootstrap.Elements.Where(player => Matches(FirstName(player), first) &&
+                    player.SecondName.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(part => Matches(part, surname)))
+                    .Take(2).ToArray();
+            }
 
             if (matches.Length != 1)
             {
@@ -108,6 +115,8 @@ public sealed class FplPlayerLookup(
 
     private static string FullName(PremierLeagueElement player) =>
         $"{player.FirstName} {player.SecondName}".Trim();
+
+    private static string FirstName(PremierLeagueElement player) => player.FirstName.Split(' ', 2)[0];
 
     private static bool Matches(string candidate, string name) =>
         CultureInfo.InvariantCulture.CompareInfo.Compare(

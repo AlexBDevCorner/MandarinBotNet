@@ -33,6 +33,7 @@ through the runtime configuration and restart the bot:
 Bot__Chat__Enabled=true
 Bot__Chat__ChannelIds__0=<DISCORD-CHANNEL-ID>
 Bot__Chat__OpenCodeGoApiKey=<OPENCODE-GO-API-KEY>
+Bot__Chat__ReasoningEffort=Low
 ```
 
 Create an API key in the [OpenCode Console](https://opencode.ai/console) for
@@ -51,6 +52,9 @@ enabling chat in a shared channel.
 The bot can check FPL fixtures, form and player availability when needed. It
 reuses FPL data for up to five minutes and limits how often it tries to respond
 in each channel. Generated replies follow the language of the incoming message.
+Thinking defaults to `Low`. Set `Bot__Chat__ReasoningEffort` to `High` or `Max`
+for more reasoning, or `None` to turn thinking off. Higher effort can use more
+of your Go allowance and take longer to answer.
 
 ## Production environment
 
