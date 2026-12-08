@@ -54,6 +54,12 @@ go to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation
 history expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
+If DeepSeek returns HTTP 503 or an inference rate limit, the bot switches to
+GLM-5.3-Flash for that reply. The fallback uses the same Go key, prompt, and
+research already gathered. A subsequent Discord message starts with DeepSeek
+again. An explicit Go usage-limit error skips the fallback because the models
+share the subscription allowance.
+
 Before generating a reply, the bot sends Jev the latest message and the previous
 question and answer, when available. It uses the same OpenCode Go key. Jev checks
 for FPL and public affairs, including politics. DeepSeek receives the shared chat

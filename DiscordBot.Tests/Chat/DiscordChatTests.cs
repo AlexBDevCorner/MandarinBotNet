@@ -432,6 +432,111 @@ public sealed class DiscordChatTests
         fplHandler.Requests.Should().BeEmpty();
     }
 
+    [TestCase(HttpStatusCode.TooManyRequests)]
+    [TestCase(HttpStatusCode.ServiceUnavailable)]
+    public async Task ReplyAsync_DeepSeekTemporarilyUnavailable_UsesGlmForOneTurn(HttpStatusCode unavailable)
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        const string answer = """{"choices":[{"message":{"role":"assistant","content":"Hello!"}}]}""";
+        using var model = new ModelHandler("""{"error":{"code":"inference_failed"}}""", answer, answer)
+        {
+            CompletionStatuses = [unavailable, HttpStatusCode.OK, HttpStatusCode.OK]
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp), ChatReasoningEffort.None);
+
+        // Act
+        var first = await chat.ReplyAsync("Hi!", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+        await chat.ReplyAsync("Still there?", addressedToBot: true, SessionId, [first!], CancellationToken.None);
+
+        // Assert
+        first!.Text.Should().Be("Hello!");
+        model.Requests.Select(request => request.GetProperty("model").GetString())
+            .Should().Equal("deepseek-v4.1-flash", "glm-5.3-flash", "deepseek-v4.1-flash");
+        var fallback = model.Requests[1];
+        fallback.GetProperty("messages").GetRawText().Should().Be(model.Requests[0].GetProperty("messages").GetRawText());
+        fallback.GetProperty("thinking").GetProperty("type").GetString().Should().Be("disabled");
+        fallback.TryGetProperty("reasoning_effort", out _).Should().BeFalse();
+        fallback.GetProperty("tool_choice").GetString().Should().Be("auto");
+    }
+
+    [Test]
+    public async Task ReplyAsync_DeepSeekFailsDuringResearch_GlmKeepsEvidenceAndFinishesWithToolsDisabled()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var search = new SearchHandler(CitySearchResult);
+        var searches = Enumerable.Range(1, 12).Select(index => (
+            FormattableString.Invariant($"{FollowUpSearch} {index}"),
+            FormattableString.Invariant($"follow_up_{index}"))).ToArray();
+        using var model = new ModelHandler(SearchCompletion((CitySearch, "case_1")), "{}", SearchCompletion(searches),
+            """{"choices":[{"message":{"role":"assistant","content":"Here is what I could verify."}}]}""")
+        {
+            CompletionStatuses = [HttpStatusCode.OK, HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK, HttpStatusCode.OK]
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp), searchHandler: search);
+
+        // Act
+        var reply = await chat.ReplyAsync("What's the latest on City's case?", addressedToBot: true,
+            SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Be("Here is what I could verify.");
+        model.Requests.Select(request => request.GetProperty("model").GetString())
+            .Should().Equal("deepseek-v4.1-flash", "deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3-flash");
+        model.Requests[2].GetProperty("messages")[3].GetProperty("content").GetString().Should().Contain("case-update");
+        model.Requests[2].GetProperty("reasoning_effort").GetString().Should().Be("low");
+        search.Queries.Should().Equal(new[] { CitySearch }.Concat(searches.Take(11).Select(item => item.Item1)));
+        var finalRequest = model.Requests[3];
+        finalRequest.TryGetProperty("tool_choice", out _).Should().BeFalse();
+        finalRequest.TryGetProperty("tools", out _).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ReplyAsync_GoAllowanceExhausted_ReportsFailureWithoutSwitchingModels()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var model = new ModelHandler("""{"error":{"type":"GoUsageLimitError"}}""")
+        {
+            StatusCode = HttpStatusCode.TooManyRequests
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp));
+
+        // Act
+        Func<Task> act = () => chat.ReplyAsync("Hi!", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        var error = await act.Should().ThrowAsync<HttpRequestException>();
+        error.Which.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        model.Requests.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ReplyAsync_BothModelsTemporarilyUnavailable_ReportsFallbackFailure()
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var model = new ModelHandler("{}", "{}")
+        {
+            CompletionStatuses = [HttpStatusCode.ServiceUnavailable, HttpStatusCode.TooManyRequests]
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp));
+
+        // Act
+        Func<Task> act = () => chat.ReplyAsync("Hi!", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        var error = await act.Should().ThrowAsync<HttpRequestException>();
+        error.Which.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        model.Requests.Select(request => request.GetProperty("model").GetString())
+            .Should().Equal("deepseek-v4.1-flash", "glm-5.3-flash");
+    }
+
     [Test]
     public async Task ReplyAsync_AllLiverpoolDefenders_RendersEveryMatchIncludingUnavailablePlayers()
     {
@@ -760,6 +865,7 @@ public sealed class DiscordChatTests
         public List<JsonElement> DecisionRequests { get; } = [];
 
         public HttpStatusCode StatusCode { get; init; } = HttpStatusCode.OK;
+        public IReadOnlyList<HttpStatusCode> CompletionStatuses { get; init; } = [];
         public HttpStatusCode DecisionStatusCode { get; init; } = HttpStatusCode.OK;
         public string DecisionResponse { get; init; } = """{"answers":{}}""";
 
@@ -779,9 +885,10 @@ public sealed class DiscordChatTests
 
             request.RequestUri.AbsoluteUri.Should().Be("https://opencode.ai/inference/go/openai/v1/chat/completions");
             request.Headers.GetValues("x-opencode-session").Should().Equal(SessionId.ToString("N"));
+            var index = Requests.Count;
             Requests.Add(json.RootElement.Clone());
-            var response = JsonResponse(responses[Requests.Count - 1]);
-            response.StatusCode = StatusCode;
+            var response = JsonResponse(responses[index]);
+            response.StatusCode = index < CompletionStatuses.Count ? CompletionStatuses[index] : StatusCode;
             return response;
         }
     }
