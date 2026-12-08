@@ -34,6 +34,65 @@ public sealed class DiscordChatTests
         DiscordChatHostedService.ShouldConsiderReply(message, addressed).Should().Be(expected);
     }
 
+    [TestCase("Кого капитанить?", 0.98, 0.01, true, false)]
+    [TestCase("Who won the election?", 0.02, 0.97, false, true)]
+    [TestCase("How do I make pancakes?", 0.02, 0.01, false, false)]
+    [TestCase("Who won the election, and should I sell Bruno?", 0.91, 0.94, true, true)]
+    [TestCase("What about Bruno?", 0.55, 0.01, true, false)]
+    public async Task ReplyAsync_JevScores_ComposesPromptForRelevantModes(
+        string text, double fpl, double publicAffairs, bool includeFpl, bool includePublicAffairs)
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var model = new ModelHandler("""{"choices":[{"message":{"role":"assistant","content":"An answer."}}]}""")
+        {
+            DecisionResponse = JsonSerializer.Serialize(new
+            {
+                answers = new { fpl = new { type = "noul", noul = fpl }, public_affairs = new { type = "noul", noul = publicAffairs } }
+            })
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp));
+
+        // Act
+        await chat.ReplyAsync(text, addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        var decision = model.DecisionRequests.Should().ContainSingle().Which;
+        decision.GetProperty("model").GetString().Should().Be("jev-1.14");
+        decision.GetProperty("state").GetProperty("latest_message").GetString().Should().Be(text);
+        var questions = decision.GetProperty("questions");
+        questions.GetProperty("fpl").GetProperty("type").GetString().Should().Be("noul");
+        questions.GetProperty("public_affairs").GetProperty("type").GetString().Should().Be("noul");
+        var prompt = model.Requests.Should().ContainSingle().Which.GetProperty("messages")[0].GetProperty("content").GetString()!;
+        prompt.Should().Contain("Help with whatever");
+        prompt.Contains("For captaincy advice", StringComparison.Ordinal).Should().Be(includeFpl);
+        prompt.Contains("For politics and public affairs", StringComparison.Ordinal).Should().Be(includePublicAffairs);
+    }
+
+    [TestCase(HttpStatusCode.ServiceUnavailable, "{}")]
+    [TestCase(HttpStatusCode.OK, "invalid JSON")]
+    public async Task ReplyAsync_JevUnavailable_UsesCombinedPrompt(HttpStatusCode status, string body)
+    {
+        // Arrange
+        using var fplHandler = new FplHandler();
+        using var fplHttp = new HttpClient(fplHandler, disposeHandler: false);
+        using var model = new ModelHandler("""{"choices":[{"message":{"role":"assistant","content":"An answer."}}]}""")
+        {
+            DecisionStatusCode = status,
+            DecisionResponse = body
+        };
+        var chat = CreateChat(model, CreateLookup(fplHttp));
+
+        // Act
+        var reply = await chat.ReplyAsync("What about Bruno?", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        (reply?.Text).Should().Be("An answer.");
+        var prompt = model.Requests.Should().ContainSingle().Which.GetProperty("messages")[0].GetProperty("content").GetString();
+        prompt.Should().Contain("For captaincy advice").And.Contain("For politics and public affairs");
+    }
+
     [Test]
     public async Task ReplyAsync_IndirectCaptaincyQuestion_FeedsFplFactsAndReasoningToOpenCodeGo()
     {
@@ -231,6 +290,10 @@ public sealed class DiscordChatTests
             .Should().Equal("Привет, бот", "Привет!", "Поможешь?", "Конечно.", "Кого капитанить?");
         messages[2].GetProperty("reasoning_content").GetString().Should().Be("Respond to the greeting.");
         messages[4].GetProperty("reasoning_content").GetString().Should().Be("Acknowledge the follow-up.");
+        var state = model.DecisionRequests[2].GetProperty("state");
+        state.GetProperty("previous_question").GetString().Should().Be("Поможешь?");
+        state.GetProperty("previous_answer").GetString().Should().Be("Конечно.");
+        state.GetProperty("latest_message").GetString().Should().Be("Кого капитанить?");
     }
 
     [TestCase("Bruno Guimaraes", "Bruno Guimarães Rodriguez Moura")]
@@ -354,7 +417,8 @@ public sealed class DiscordChatTests
             TavilyApiKey = searchHandler is null ? string.Empty : "test-tavily-key",
             ReasoningEffort = effort
         };
-        return new(factory, options, lookup, new TavilyWebSearchClient(factory, options, NullLogger<TavilyWebSearchClient>.Instance));
+        return new(factory, options, lookup, new TavilyWebSearchClient(factory, options, NullLogger<TavilyWebSearchClient>.Instance),
+            NullLogger<OpenCodeGoChatClient>.Instance);
     }
 
     private static string SearchCompletion(params (string Query, string Id)[] searches) => JsonSerializer.Serialize(new
@@ -418,17 +482,28 @@ public sealed class DiscordChatTests
     private sealed class ModelHandler(params string[] responses) : HttpMessageHandler
     {
         public List<JsonElement> Requests { get; } = [];
+        public List<JsonElement> DecisionRequests { get; } = [];
 
         public HttpStatusCode StatusCode { get; init; } = HttpStatusCode.OK;
+        public HttpStatusCode DecisionStatusCode { get; init; } = HttpStatusCode.OK;
+        public string DecisionResponse { get; init; } = """{"answers":{}}""";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            request.RequestUri!.AbsoluteUri.Should().Be("https://opencode.ai/inference/go/openai/v1/chat/completions");
             request.Headers.Authorization!.Scheme.Should().Be("Bearer");
             request.Headers.Authorization.Parameter.Should().Be("test-opencode-go-key");
             request.Headers.UserAgent.ToString().Should().Be("MandarinBotNet/1.0");
-            request.Headers.GetValues("x-opencode-session").Should().Equal(SessionId.ToString("N"));
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (request.RequestUri!.AbsoluteUri == "https://opencode.ai/inference/go/systemone/v1/systemone")
+            {
+                DecisionRequests.Add(json.RootElement.Clone());
+                var decision = JsonResponse(DecisionResponse);
+                decision.StatusCode = DecisionStatusCode;
+                return decision;
+            }
+
+            request.RequestUri.AbsoluteUri.Should().Be("https://opencode.ai/inference/go/openai/v1/chat/completions");
+            request.Headers.GetValues("x-opencode-session").Should().Equal(SessionId.ToString("N"));
             Requests.Add(json.RootElement.Clone());
             var response = JsonResponse(responses[Requests.Count - 1]);
             response.StatusCode = StatusCode;

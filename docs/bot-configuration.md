@@ -54,6 +54,17 @@ go to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation
 history expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
+Before generating a reply, the bot sends Jev the latest message and the previous
+question and answer, when available. It uses the same OpenCode Go key. Jev checks
+for FPL and public affairs, including politics. DeepSeek receives the shared chat
+prompt with the instructions for any applicable topics. A mixed question can use
+both sets of instructions. If Jev is unsure or unavailable, the bot keeps the
+relevant guidance available and continues to DeepSeek.
+
+To add a mode, add an entry to `Modes` in
+[`ChatPrompts.cs`](../DiscordBot/Chat/ChatPrompts.cs) with a unique key, a yes/no
+question for Jev, and the instructions DeepSeek should use for that topic.
+
 The bot can check FPL fixtures, form, current player prices and availability. It
 reuses FPL data for up to five minutes and limits how often it tries to respond
 in each channel. Generated replies follow the language of the incoming message.
