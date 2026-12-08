@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -19,6 +20,8 @@ public sealed class OpenCodeGoChatClient(
     private const int MaxToolCalls = 12;
     private const int MaxRosterRowsForModel = 20;
     private const string NoReply = "NO_REPLY";
+    private const string PrimaryModel = "deepseek-v4.1-flash";
+    private const string FallbackModel = "glm-5.3-flash";
     private const string FplToolName = "lookup_fpl_player";
     private const string FplRosterToolName = "search_fpl_players";
     private const string FplRecommendationToolName = "recommend_fpl_players";
@@ -108,10 +111,11 @@ public sealed class OpenCodeGoChatClient(
 
         var turnStart = messages.Count;
         messages.Add(new("user", text));
-        var reply = await CompleteAsync(client, messages, sessionId, allowTools: true, cancellationToken);
+        var route = new CompletionRoute(sessionId);
+        var reply = await CompleteAsync(client, messages, route, allowTools: true, cancellationToken);
         if (reply.ToolCalls is { Length: > 0 })
         {
-            reply = await ResearchAsync(client, messages, sessionId, reply, turn, cancellationToken);
+            reply = await ResearchAsync(client, messages, route, reply, turn, cancellationToken);
         }
 
         var answer = reply.Content?.Trim();
@@ -177,7 +181,7 @@ public sealed class OpenCodeGoChatClient(
     private async Task<ChatMessage> ResearchAsync(
         HttpClient client,
         List<ChatMessage> messages,
-        Guid sessionId,
+        CompletionRoute route,
         ChatMessage reply,
         FplChatTurn turn,
         CancellationToken cancellationToken)
@@ -210,7 +214,7 @@ public sealed class OpenCodeGoChatClient(
             {
                 try
                 {
-                    reply = await CompleteAsync(client, messages, sessionId, allowTools: true, research.Token);
+                    reply = await CompleteAsync(client, messages, route, allowTools: true, research.Token);
                     continue;
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -219,7 +223,7 @@ public sealed class OpenCodeGoChatClient(
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return await CompleteAsync(client, messages, sessionId, allowTools: false, cancellationToken);
+            return await CompleteAsync(client, messages, route, allowTools: false, cancellationToken);
         }
 
         return reply;
@@ -228,21 +232,55 @@ public sealed class OpenCodeGoChatClient(
     private async Task<ChatMessage> CompleteAsync(
         HttpClient client,
         IReadOnlyList<ChatMessage> messages,
-        Guid sessionId,
+        CompletionRoute route,
+        bool allowTools,
+        CancellationToken cancellationToken)
+    {
+        using var response = await SendCompletionAsync(client, messages, route, allowTools, cancellationToken);
+        if (route.Model == PrimaryModel && await CanFailOverAsync(response, cancellationToken))
+        {
+            logger.LogWarning("OpenCode Go model {PrimaryModel} returned HTTP {StatusCode}. Switching this reply to {FallbackModel}.",
+                PrimaryModel, (int)response.StatusCode, FallbackModel);
+            route.Model = FallbackModel;
+            using var fallback = await SendCompletionAsync(client, messages, route, allowTools, cancellationToken);
+            return await ReadCompletionAsync(fallback, cancellationToken);
+        }
+
+        return await ReadCompletionAsync(response, cancellationToken);
+    }
+
+    private static async Task<bool> CanFailOverAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode != HttpStatusCode.TooManyRequests)
+        {
+            return response.StatusCode == HttpStatusCode.ServiceUnavailable;
+        }
+
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return !body.Contains("\"GoUsageLimitError\"", StringComparison.Ordinal);
+    }
+
+    private async Task<HttpResponseMessage> SendCompletionAsync(
+        HttpClient client,
+        IReadOnlyList<ChatMessage> messages,
+        CompletionRoute route,
         bool allowTools,
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, CompletionEndpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.OpenCodeGoApiKey);
         request.Headers.UserAgent.ParseAdd("MandarinBotNet/1.0");
-        request.Headers.Add("x-opencode-session", sessionId.ToString("N"));
+        request.Headers.Add("x-opencode-session", route.SessionId.ToString("N"));
         var effort = options.ReasoningEffort;
+        // GLM accepts automatic tool selection. Omit tools entirely when requesting a final answer.
+        var toolChoice = allowTools ? "auto" : route.Model == PrimaryModel ? "none" : null;
         request.Content = JsonContent.Create(new
         {
-            model = "deepseek-v4.1-flash",
+            model = route.Model,
             messages,
             thinking = new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
-            reasoning_effort = effort.ToString().ToLowerInvariant(),
+            reasoning_effort = route.Model == FallbackModel && effort == ChatReasoningEffort.None
+                ? null : effort.ToString().ToLowerInvariant(),
             max_tokens = effort switch
             {
                 ChatReasoningEffort.None => 250,
@@ -250,11 +288,15 @@ public sealed class OpenCodeGoChatClient(
                 ChatReasoningEffort.High => 4096,
                 _ => 8192
             },
-            tools = webSearch.Enabled ? AllTools : FplTools,
-            tool_choice = allowTools ? "auto" : "none"
+            tools = toolChoice is null ? null : webSearch.Enabled ? AllTools : FplTools,
+            tool_choice = toolChoice
         }, options: JsonOptions);
 
-        using var response = await client.SendAsync(request, cancellationToken);
+        return await client.SendAsync(request, cancellationToken);
+    }
+
+    private static async Task<ChatMessage> ReadCompletionAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         response.EnsureSuccessStatusCode();
         var completion = await response.Content.ReadFromJsonAsync<ChatCompletion>(JsonOptions, cancellationToken);
         return completion?.Choices?.FirstOrDefault()?.Message
@@ -360,6 +402,12 @@ public sealed class OpenCodeGoChatClient(
 
     private static string Truncate(string value, int limit) =>
         value.Length <= limit ? value : string.Concat(value.AsSpan(0, limit - 1), "…");
+
+    private sealed class CompletionRoute(Guid sessionId)
+    {
+        public Guid SessionId { get; } = sessionId;
+        public string Model { get; set; } = PrimaryModel;
+    }
 
     private sealed record ChatCompletion(ChatChoice[]? Choices);
 
