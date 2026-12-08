@@ -11,6 +11,9 @@ internal static class MandarinBotDataPaths
     internal static string FplStatisticsDatabasePath =>
         GetDataPath("fpl-statistics.db");
 
+    internal static string FplChatSnapshotDatabasePath =>
+        GetDataPath("fpl-chat-snapshots.db");
+
     internal static string FplRecognitionDatabasePath =>
         GetDataPath("fpl-recognition.db");
 

@@ -28,6 +28,12 @@ public interface IFantasyPremierLeagueClient
         int eventId,
         CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<PremierLeagueFixture>> GetAllFixturesAsync(CancellationToken cancellationToken) =>
+        throw new NotSupportedException("GetAllFixturesAsync is not implemented in this test double.");
+
+    Task<IReadOnlyList<PlayerHistoryMatch>> GetPlayerHistoryAsync(int playerId, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("GetPlayerHistoryAsync is not implemented in this test double.");
+
     Task<EntryHistoryResponse> GetEntryHistoryAsync(
         int entryId,
         CancellationToken cancellationToken) =>

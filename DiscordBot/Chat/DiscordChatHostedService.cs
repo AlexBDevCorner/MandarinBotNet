@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Discord;
@@ -14,6 +15,7 @@ public sealed partial class DiscordChatHostedService(
     TimeProvider timeProvider,
     ILogger<DiscordChatHostedService> logger) : BackgroundService
 {
+    private const int MaxDiscordReplyLength = 2000;
     private static readonly TimeSpan ChannelCooldown = TimeSpan.FromSeconds(5);
     private readonly Dictionary<ulong, DateTimeOffset> _lastAttempt = [];
     private readonly ChatConversationHistory _history = new();
@@ -125,8 +127,18 @@ public sealed partial class DiscordChatHostedService(
     {
         try
         {
-            var sent = await message.ReplyAsync(reply, allowedMentions: AllowedMentions.None,
-                options: new RequestOptions { CancelToken = cancellationToken });
+            var request = new RequestOptions { CancelToken = cancellationToken };
+            if (reply.Length > MaxDiscordReplyLength)
+            {
+                using var attachment = new MemoryStream(Encoding.UTF8.GetBytes(reply), writable: false);
+                var caption = reply.Split('\n', 3)[0];
+                var uploaded = await message.Channel.SendFileAsync(attachment, "fpl-results.txt", caption,
+                    allowedMentions: AllowedMentions.None, options: request,
+                    messageReference: new MessageReference(message.Id, message.Channel.Id));
+                return uploaded.Id;
+            }
+
+            var sent = await message.ReplyAsync(reply, allowedMentions: AllowedMentions.None, options: request);
             return sent.Id;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -121,6 +121,21 @@ public sealed class FantasyPremierLeagueClient(
             cancellationToken);
     }
 
+    public async Task<IReadOnlyList<PremierLeagueFixture>> GetAllFixturesAsync(CancellationToken cancellationToken) =>
+        await GetAsync<List<PremierLeagueFixture>>("/api/fixtures/", fixtures => fixtures.Count > 0, cancellationToken);
+
+    public async Task<IReadOnlyList<PlayerHistoryMatch>> GetPlayerHistoryAsync(int playerId, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(playerId);
+
+        var response = await GetAsync<PlayerHistoryResponse>(
+            $"/api/element-summary/{playerId}/",
+            payload => payload.History is not null &&
+                payload.History.All(match => match is { Gameweek: > 0, Minutes: >= 0 } && match.KickoffUtc != default),
+            cancellationToken);
+        return response.History!;
+    }
+
     public Task<EntryHistoryResponse> GetEntryHistoryAsync(
         int entryId,
         CancellationToken cancellationToken)

@@ -36,6 +36,10 @@ public sealed class DiscordChatOptions
     public string TavilyApiKey { get; init; } = string.Empty;
 
     public ChatReasoningEffort ReasoningEffort { get; init; } = ChatReasoningEffort.Low;
+
+    public TimeSpan FplRefreshInterval { get; init; } = TimeSpan.FromMinutes(15);
+
+    public TimeSpan FplMaxDataAge { get; init; } = TimeSpan.FromMinutes(30);
 }
 
 public enum ChatReasoningEffort

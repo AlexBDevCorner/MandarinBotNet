@@ -11,13 +11,17 @@ public sealed class OpenCodeGoChatClient(
     DiscordChatOptions options,
     IFplPlayerLookup playerLookup,
     TavilyWebSearchClient webSearch,
+    TimeProvider timeProvider,
     ILogger<OpenCodeGoChatClient> logger)
 {
     public const string HttpClientName = "OpenCodeGoChat";
     private const int MaxReplyLength = 1800;
     private const int MaxToolCalls = 12;
+    private const int MaxRosterRowsForModel = 20;
     private const string NoReply = "NO_REPLY";
     private const string FplToolName = "lookup_fpl_player";
+    private const string FplRosterToolName = "search_fpl_players";
+    private const string FplRecommendationToolName = "recommend_fpl_players";
     private const string WebSearchToolName = "search_web";
     private const string ResearchBudgetError = """{"error":"The research budget was reached. Answer with the evidence gathered and explain any remaining gaps."}""";
     private static readonly TimeSpan ClassificationTimeout = TimeSpan.FromSeconds(2);
@@ -30,16 +34,47 @@ public sealed class OpenCodeGoChatClient(
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    private static readonly JsonElement[] FplTools = [JsonSerializer.Deserialize<JsonElement>($$$"""
+    private static readonly JsonElement[] FplTools =
+    [
+        JsonSerializer.Deserialize<JsonElement>($$$"""
         {"type":"function","function":{
             "name":"{{{FplToolName}}}",
-            "description":"Look up one FPL player's current price in millions of pounds, availability, FPL form and fixtures for a gameweek.",
+            "description":"Verify one player in the current FPL catalogue. Returns ID, price, availability, form, points, minutes, starts and fixtures.",
             "parameters":{"type":"object","properties":{
                 "player_name":{"type":"string","description":"Player name in its usual Latin spelling"},
-                "gameweek":{"type":"integer","description":"Gameweek explicitly requested by the user. Omit to use the next open deadline."}
+                "gameweek":{"type":"integer","minimum":1,"maximum":38,"description":"Explicit gameweek. Omit to use the next open deadline."},
+                "include_recent":{"type":"boolean","description":"Include minutes and points from the player's last five recorded matches this season."}
             },"required":["player_name"],"additionalProperties":false}
         }}
-        """)];
+        """),
+        JsonSerializer.Deserialize<JsonElement>($$$"""
+        {"type":"function","function":{
+            "name":"{{{FplRosterToolName}}}",
+            "description":"Query the entire current FPL catalogue in one call. Use this for club rosters, positional searches and budget shortlists.",
+            "parameters":{"type":"object","properties":{
+                "club":{"type":"string","description":"FPL club name or short code in Latin spelling (e.g. Liverpool or LIV)."},
+                "position":{"type":"string","enum":["GK","DEF","MID","FWD"]},
+                "max_price_millions":{"type":"number","minimum":0.1},
+                "available_only":{"type":"boolean","description":"Set only when the user asks to exclude unavailable players."},
+                "gameweek":{"type":"integer","minimum":1,"maximum":38,"description":"Explicit gameweek. Omit to use the next open deadline."},
+                "show_all":{"type":"boolean","description":"Set when asked for a complete list. Discord will display every matching row."}
+            },"additionalProperties":false}
+        }}
+        """),
+        JsonSerializer.Deserialize<JsonElement>($$$"""
+        {"type":"function","function":{
+            "name":"{{{FplRecommendationToolName}}}",
+            "description":"Publish actionable FPL choices backed by current-turn player evidence. Use after a lookup or roster search.",
+            "parameters":{"type":"object","properties":{
+                "recommendations":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","properties":{
+                    "player_id":{"type":"integer"},
+                    "action":{"type":"string","enum":["buy","captain","hold","sell","start","bench","pick","avoid"]},
+                    "basis":{"type":"string","enum":["form","recent_minutes","fixture","price","points","availability"]}
+                },"required":["player_id","action"],"additionalProperties":false}}
+            },"required":["recommendations"],"additionalProperties":false}
+        }}
+        """)
+    ];
 
     private static readonly JsonElement[] AllTools =
     [
@@ -64,6 +99,7 @@ public sealed class OpenCodeGoChatClient(
     {
         using var client = httpClientFactory.CreateClient(HttpClientName);
         var routing = await ClassifyAsync(client, text, history.LastOrDefault(), cancellationToken);
+        var turn = new FplChatTurn(text, routing, options, timeProvider);
         var messages = new List<ChatMessage> { new("system", ChatPrompts.Build(routing, addressedToBot)) };
         foreach (var exchange in history)
         {
@@ -75,23 +111,28 @@ public sealed class OpenCodeGoChatClient(
         var reply = await CompleteAsync(client, messages, sessionId, allowTools: true, cancellationToken);
         if (reply.ToolCalls is { Length: > 0 })
         {
-            reply = await ResearchAsync(client, messages, sessionId, reply, cancellationToken);
+            reply = await ResearchAsync(client, messages, sessionId, reply, turn, cancellationToken);
         }
 
         var answer = reply.Content?.Trim();
-        if (!addressedToBot && string.Equals(answer, NoReply, StringComparison.OrdinalIgnoreCase))
+        var noReply = string.Equals(answer, NoReply, StringComparison.OrdinalIgnoreCase);
+        if (!addressedToBot && noReply)
         {
             return null;
         }
 
-        if (string.IsNullOrEmpty(answer) || string.Equals(answer, NoReply, StringComparison.OrdinalIgnoreCase) ||
-            reply.ToolCalls is { Length: > 0 })
+        if (reply.ToolCalls is { Length: > 0 })
         {
             throw new InvalidDataException("OpenCode Go returned no reply text.");
         }
 
-        messages.Add(reply);
-        var replyText = answer.Length <= MaxReplyLength ? answer : string.Concat(answer.AsSpan(0, MaxReplyLength - 1), "…");
+        var replyText = turn.Render(noReply || string.IsNullOrEmpty(answer) ? null : Truncate(answer, MaxReplyLength));
+        if (string.IsNullOrEmpty(replyText))
+        {
+            throw new InvalidDataException("OpenCode Go returned no reply text.");
+        }
+
+        messages.Add(reply with { Content = Truncate(replyText, MaxReplyLength) });
         return new(replyText, messages.GetRange(turnStart, messages.Count - turnStart));
     }
 
@@ -113,7 +154,7 @@ public sealed class OpenCodeGoChatClient(
             {
                 latest_message = text,
                 previous_question = previous?.Messages.FirstOrDefault()?.Content,
-                previous_answer = previous?.Text
+                previous_answer = previous?.Messages.LastOrDefault()?.Content
             },
             questions = ChatPrompts.RoutingQuestions
         }, options: JsonOptions);
@@ -138,6 +179,7 @@ public sealed class OpenCodeGoChatClient(
         List<ChatMessage> messages,
         Guid sessionId,
         ChatMessage reply,
+        FplChatTurn turn,
         CancellationToken cancellationToken)
     {
         using var research = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -154,7 +196,7 @@ public sealed class OpenCodeGoChatClient(
                     remainingCalls--;
                     try
                     {
-                        result = await ExecuteToolAsync(call, research.Token);
+                        result = await ExecuteToolAsync(call, turn, research.Token);
                     }
                     catch (OperationCanceledException) when (research.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     {
@@ -219,35 +261,36 @@ public sealed class OpenCodeGoChatClient(
             ?? throw new InvalidDataException("OpenCode Go returned an empty chat completion.");
     }
 
-    private async Task<string> ExecuteToolAsync(ToolCall call, CancellationToken cancellationToken)
+    private async Task<string> ExecuteToolAsync(ToolCall call, FplChatTurn turn, CancellationToken cancellationToken)
     {
         if (call.Type != "function" || call.Function is not { Arguments: { } json } function)
         {
             return """{"error":"Unknown tool call."}""";
         }
 
-        return function.Name switch
+        switch (function.Name)
         {
-            FplToolName => JsonSerializer.Serialize(await ExecuteLookupAsync(json, cancellationToken), JsonOptions),
-            WebSearchToolName when webSearch.Enabled =>
-                JsonSerializer.Serialize(await ExecuteSearchAsync(json, cancellationToken), JsonOptions),
-            _ => """{"error":"Unknown or unavailable tool."}"""
-        };
+            case FplToolName:
+                var lookup = await ExecuteLookupAsync(json, cancellationToken);
+                turn.Record(lookup);
+                return JsonSerializer.Serialize(lookup, JsonOptions);
+            case FplRosterToolName:
+                return ExecuteRosterSearch(json, turn);
+            case FplRecommendationToolName:
+                var error = turn.VerifyRecommendations(ParseArguments<RecommendationArguments>(json)?.Recommendations);
+                return JsonSerializer.Serialize(new { accepted = error is null, error }, JsonOptions);
+            case WebSearchToolName when webSearch.Enabled:
+                var search = await ExecuteSearchAsync(json, cancellationToken);
+                turn.Record(search);
+                return JsonSerializer.Serialize(search, JsonOptions);
+            default:
+                return """{"error":"Unknown or unavailable tool."}""";
+        }
     }
 
     private async Task<TavilyWebSearchClient.WebSearchResult> ExecuteSearchAsync(string json, CancellationToken cancellationToken)
     {
-        SearchArguments? arguments;
-        try
-        {
-            arguments = JsonSerializer.Deserialize<SearchArguments>(json, JsonOptions);
-        }
-        catch (JsonException)
-        {
-            return new([], "Invalid web search arguments.");
-        }
-
-        var query = arguments?.Query?.Trim();
+        var query = ParseArguments<SearchArguments>(json)?.Query?.Trim();
         return query is { Length: > 0 and <= 400 }
             ? await webSearch.SearchAsync(query, cancellationToken)
             : new([], "The web search query must be between 1 and 400 characters.");
@@ -255,16 +298,7 @@ public sealed class OpenCodeGoChatClient(
 
     private async Task<FplPlayerLookupResult> ExecuteLookupAsync(string json, CancellationToken cancellationToken)
     {
-        LookupArguments? arguments;
-        try
-        {
-            arguments = JsonSerializer.Deserialize<LookupArguments>(json, JsonOptions);
-        }
-        catch (JsonException)
-        {
-            return new(null, "Invalid player lookup arguments.");
-        }
-
+        var arguments = ParseArguments<LookupArguments>(json);
         var name = arguments?.PlayerName?.Trim();
         if (string.IsNullOrEmpty(name) || name.Length > 100 || arguments?.Gameweek is < 1 or > 38)
         {
@@ -275,7 +309,7 @@ public sealed class OpenCodeGoChatClient(
         timeout.CancelAfter(TimeSpan.FromSeconds(4));
         try
         {
-            return await playerLookup.FindAsync(name, arguments?.Gameweek, timeout.Token);
+            return await playerLookup.FindAsync(name, arguments?.Gameweek, timeout.Token, arguments?.IncludeRecent == true);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         {
@@ -283,13 +317,70 @@ public sealed class OpenCodeGoChatClient(
         }
     }
 
+    private string ExecuteRosterSearch(string json, FplChatTurn turn)
+    {
+        var arguments = ParseArguments<RosterArguments>(json);
+        var club = arguments?.Club?.Trim();
+        var position = arguments?.Position?.Trim().ToUpperInvariant();
+        if (arguments is null || club is { Length: 0 or > 100 } ||
+            position is not (null or "GK" or "DEF" or "MID" or "FWD") ||
+            arguments.Gameweek is < 1 or > 38 || arguments.MaxPriceMillions is <= 0 ||
+            (club is null && position is null && arguments.MaxPriceMillions is null))
+        {
+            return """{"error":"Provide a club, FPL position or positive price ceiling, and a valid gameweek if needed."}""";
+        }
+
+        var query = new FplRosterQuery(club, position, arguments.MaxPriceMillions, arguments.AvailableOnly, arguments.Gameweek);
+        var result = playerLookup.Search(query);
+        turn.Record(query, result, arguments.ShowAll, MaxRosterRowsForModel);
+        var players = result.Players.Take(MaxRosterRowsForModel).ToArray();
+        return JsonSerializer.Serialize(new
+        {
+            result.Club,
+            result.Position,
+            result.Data,
+            result.Problem,
+            totalMatches = result.Players.Count,
+            complete = result.Players.Count == players.Length,
+            players
+        }, JsonOptions);
+    }
+
+    private static T? ParseArguments<T>(string json) where T : class
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string Truncate(string value, int limit) =>
+        value.Length <= limit ? value : string.Concat(value.AsSpan(0, limit - 1), "…");
+
     private sealed record ChatCompletion(ChatChoice[]? Choices);
 
     private sealed record RoutingDecision(Dictionary<string, ChatPrompts.RoutingAnswer?>? Answers);
 
     private sealed record ChatChoice(ChatMessage? Message);
 
-    private sealed record LookupArguments([property: JsonPropertyName("player_name")] string? PlayerName, int? Gameweek);
+    private sealed record LookupArguments(
+        [property: JsonPropertyName("player_name")] string? PlayerName,
+        int? Gameweek,
+        [property: JsonPropertyName("include_recent")] bool IncludeRecent);
+
+    private sealed record RosterArguments(
+        string? Club,
+        string? Position,
+        [property: JsonPropertyName("max_price_millions")] decimal? MaxPriceMillions,
+        [property: JsonPropertyName("available_only")] bool AvailableOnly,
+        int? Gameweek,
+        [property: JsonPropertyName("show_all")] bool ShowAll);
+
+    private sealed record RecommendationArguments(FplRecommendation[]? Recommendations);
 
     private sealed record SearchArguments(string? Query);
 }

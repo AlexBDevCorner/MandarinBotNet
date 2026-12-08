@@ -52,6 +52,12 @@ public sealed class MandarinBotOptionsValidator(bool requireOperationalConfigura
             {
                 failures.Add("Bot:Chat:ReasoningEffort must be None, Low, High, or Max.");
             }
+
+            if (options.Chat.FplRefreshInterval <= TimeSpan.Zero ||
+                options.Chat.FplRefreshInterval > options.Chat.FplMaxDataAge)
+            {
+                failures.Add("Bot:Chat:FplRefreshInterval must be positive and no longer than Bot:Chat:FplMaxDataAge.");
+            }
         }
 
         ValidateTimeZone(options.Schedules.TimeZoneId, failures);

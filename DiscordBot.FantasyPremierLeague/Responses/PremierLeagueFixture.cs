@@ -8,7 +8,7 @@ public sealed class PremierLeagueFixture
     public int Id { get; init; }
 
     [JsonPropertyName("event")]
-    public int EventId { get; init; }
+    public int? EventId { get; init; }
 
     [JsonPropertyName("team_h")]
     public int HomeTeamId { get; init; }

@@ -61,6 +61,8 @@ public static class MandarinBotServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         services.AddDiscordGateway();
+        services.AddSingleton(new SqliteFplChatSnapshotStore(MandarinBotDataPaths.FplChatSnapshotDatabasePath));
+        services.AddSingleton<FplChatSnapshots>();
         services.AddSingleton<IFplPlayerLookup, FplPlayerLookup>();
         services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, (provider, client) =>
         {

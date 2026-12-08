@@ -21,6 +21,9 @@ public sealed class PremierLeagueTeam
 
     [JsonPropertyName("name")]
     public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("short_name")]
+    public string ShortName { get; init; } = string.Empty;
 }
 
 public sealed class PremierLeagueEvent
@@ -75,4 +78,22 @@ public sealed class PremierLeagueElement
 
     [JsonPropertyName("news")]
     public string News { get; init; } = string.Empty;
+
+    [JsonPropertyName("removed")]
+    public bool? Removed { get; init; }
+
+    [JsonPropertyName("can_select")]
+    public bool? CanSelect { get; init; }
+
+    [JsonPropertyName("can_transact")]
+    public bool? CanTransact { get; init; }
+
+    [JsonPropertyName("total_points")]
+    public int? TotalPoints { get; init; }
+
+    [JsonPropertyName("minutes")]
+    public int? Minutes { get; init; }
+
+    [JsonPropertyName("starts")]
+    public int? Starts { get; init; }
 }
