@@ -4,6 +4,7 @@ using System.Text.Json;
 using AwesomeAssertions;
 using DiscordBot.Chat;
 using DiscordBot.FantasyPremierLeague;
+using DiscordBot.Responses;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
@@ -25,6 +26,26 @@ public sealed class DiscordChatTests
         {"results":[{"title":"Case update","url":"https://league.test/case-update",
         "content":"The commission has not yet published a decision.","published_date":"2026-12-05"}]}
         """;
+    private static readonly DateTimeOffset SeasonStart = new(2026, 8, 15, 11, 0, 0, TimeSpan.Zero);
+    private readonly TestTimeProvider _clock = new();
+    private string _directory = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _directory = Path.Combine(Path.GetTempPath(), "MandarinBotNet.Tests", Guid.NewGuid().ToString("N"));
+        _clock.Now = SeasonStart.AddDays(73);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        if (Directory.Exists(_directory))
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
     [TestCase(BrunoMessage, false, true)]
     [TestCase("Кого капитанить?", true, true)]
     [TestCase("Бруно наконец-то выстрелит", false, false)]
@@ -101,10 +122,10 @@ public sealed class DiscordChatTests
         // Arrange
         using var fplHandler = new FplHandler();
         using var fplHttp = new HttpClient(fplHandler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
-        var lookup = CreateLookup(fplHttp);
-        using var model = new ModelHandler(BrunoToolCall,
+        var lookup = await CreateWarmLookupAsync(fplHttp);
+        using var model = new ModelHandler(BrunoToolCall, Recommendation(426, "captain"),
             """
-            {"choices":[{"message":{"role":"assistant","content":"Я бы рискнул с Бруно: домашний матч против Эвертона."}}]}
+            {"choices":[{"message":{"role":"assistant","content":"Я бы также выбрал Салаха."}}]}
             """);
         var chat = CreateChat(model, lookup);
 
@@ -112,16 +133,17 @@ public sealed class DiscordChatTests
         var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, history: [], CancellationToken.None);
 
         // Assert
-        (reply?.Text).Should().Be("Я бы рискнул с Бруно: домашний матч против Эвертона.");
-        fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/?event=12");
-        model.Requests.Should().HaveCount(2);
+        (reply?.Text).Should().Contain("**Капитан** · Bruno Borges Fernandes")
+            .And.Contain("Everton (д, FDR 2)").And.NotContain("Салаха");
+        fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
+        model.Requests.Should().HaveCount(3);
         var firstRequest = model.Requests[0];
         firstRequest.GetProperty("model").GetString().Should().Be("deepseek-v4.1-flash");
         firstRequest.GetProperty("thinking").GetProperty("type").GetString().Should().Be("enabled");
         firstRequest.GetProperty("reasoning_effort").GetString().Should().Be("low");
         firstRequest.GetProperty("messages")[1].GetProperty("content").GetString().Should().Be(BrunoMessage);
-        firstRequest.GetProperty("tools").EnumerateArray().Should().ContainSingle()
-            .Which.GetProperty("function").GetProperty("name").GetString().Should().Be("lookup_fpl_player");
+        firstRequest.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("function").GetProperty("name").GetString())
+            .Should().Equal("lookup_fpl_player", "search_fpl_players", "recommend_fpl_players");
         var finalRequest = model.Requests[1];
         finalRequest.GetProperty("tool_choice").GetString().Should().Be("auto");
         finalRequest.GetProperty("messages")[2].GetProperty("reasoning_content").GetString().Should().Be("Check the player fixture.");
@@ -129,10 +151,13 @@ public sealed class DiscordChatTests
         toolMessage.GetProperty("tool_call_id").GetString().Should().Be("call_1");
         using var facts = JsonDocument.Parse(toolMessage.GetProperty("content").GetString()!);
         var player = facts.RootElement.GetProperty("player");
+        player.GetProperty("id").GetInt32().Should().Be(426);
         player.GetProperty("name").GetString().Should().Be("Bruno Borges Fernandes");
         player.GetProperty("gameweek").GetInt32().Should().Be(12);
         player.GetProperty("fplForm").GetString().Should().Be("5.6");
         player.GetProperty("currentPriceMillions").GetDecimal().Should().Be(9.3m);
+        player.GetProperty("seasonMinutes").GetInt32().Should().Be(990);
+        player.GetProperty("seasonStarts").GetInt32().Should().Be(11);
         player.GetProperty("fixtures")[0].GetProperty("opponent").GetString().Should().Be("Everton");
         player.GetProperty("fixtures")[0].GetProperty("isHome").GetBoolean().Should().BeTrue();
     }
@@ -147,22 +172,23 @@ public sealed class DiscordChatTests
         using var model = new ModelHandler(BrunoToolCall,
             SearchCompletion((CitySearch, "case_1")),
             SearchCompletion((FollowUpSearch, "case_2")),
+            Recommendation(426, "hold"),
             """
             {"choices":[{"message":{"role":"assistant","content":"I'd keep Bruno. See the [case update](https://league.test/case-update)."}}]}
             """);
-        var chat = CreateChat(model, CreateLookup(fplHttp), searchHandler: search);
+        var chat = CreateChat(model, await CreateWarmLookupAsync(fplHttp), searchHandler: search);
 
         // Act
         var reply = await chat.ReplyAsync("Should I keep Bruno? Any update on City's case?", addressedToBot: true,
             SessionId, history: [], CancellationToken.None);
 
         // Assert
-        (reply?.Text).Should().Contain("https://league.test/case-update");
-        fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/?event=12");
+        (reply?.Text).Should().Contain("https://league.test/case-update").And.Contain("**Hold** · Bruno Borges Fernandes");
+        fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
         search.Queries.Should().Equal(CitySearch, FollowUpSearch);
         model.Requests[0].GetProperty("tools").EnumerateArray()
             .Select(tool => tool.GetProperty("function").GetProperty("name").GetString())
-            .Should().Equal("lookup_fpl_player", "search_web");
+            .Should().Equal("lookup_fpl_player", "search_fpl_players", "recommend_fpl_players", "search_web");
         model.Requests[2].GetProperty("tool_choice").GetString().Should().Be("auto");
         var messages = model.Requests[3].GetProperty("messages").EnumerateArray().ToArray();
         messages.Where(message => message.GetProperty("role").GetString() == "tool")
@@ -306,7 +332,7 @@ public sealed class DiscordChatTests
         // Arrange
         using var handler = new FplHandler();
         using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
-        var lookup = CreateLookup(client);
+        var lookup = await CreateWarmLookupAsync(client);
 
         // Act
         var result = await lookup.FindAsync(name, gameweek: null, CancellationToken.None);
@@ -321,7 +347,7 @@ public sealed class DiscordChatTests
         // Arrange
         using var handler = new FplHandler();
         using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
-        var lookup = CreateLookup(client);
+        var lookup = await CreateWarmLookupAsync(client);
 
         // Act
         await lookup.FindAsync("Bruno Fernandes", gameweek: null, CancellationToken.None);
@@ -329,17 +355,17 @@ public sealed class DiscordChatTests
 
         // Assert
         result.Player.Should().NotBeNull();
-        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/?event=12");
+        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
     }
 
-    [TestCase(38, false, "The requested gameweek or next deadline is unavailable.")]
+    [TestCase(39, false, "The requested gameweek or next deadline is unavailable.")]
     [TestCase(12, true, "FPL fixtures are temporarily unavailable.")]
     public async Task FindAsync_FixturesUnavailable_StillReturnsCurrentPrice(int gameweek, bool failFixtures, string expectedProblem)
     {
         // Arrange
         using var handler = new FplHandler(failFixtures: failFixtures);
         using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
-        var lookup = CreateLookup(client);
+        var lookup = await CreateWarmLookupAsync(client, failFixtures);
 
         // Act
         var result = await lookup.FindAsync("Bruno Fernandes", gameweek, CancellationToken.None);
@@ -356,7 +382,7 @@ public sealed class DiscordChatTests
         // Arrange
         using var handler = new FplHandler();
         using var client = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("https://fpl.test") };
-        var lookup = CreateLookup(client);
+        var lookup = await CreateWarmLookupAsync(client);
 
         // Act
         var result = await lookup.FindAsync("Gabriel Jesus", gameweek: null, CancellationToken.None);
@@ -367,7 +393,7 @@ public sealed class DiscordChatTests
     }
 
     [Test]
-    public async Task ReplyAsync_FplUnavailable_AllowsAConditionalAnswer()
+    public async Task ReplyAsync_FplUnavailable_WithholdsCurrentPickAdvice()
     {
         // Arrange
         using var handler = new FplHandler(fail: true);
@@ -382,7 +408,7 @@ public sealed class DiscordChatTests
         var reply = await chat.ReplyAsync(BrunoMessage, addressedToBot: false, SessionId, history: [], CancellationToken.None);
 
         // Assert
-        (reply?.Text).Should().StartWith("Не смог проверить календарь.");
+        (reply?.Text).Should().Be("Не удалось проверить запрошенные данные FPL.");
         model.Requests[1].GetProperty("messages")[3].GetProperty("content").GetString()
             .Should().Contain("FPL data is temporarily unavailable.");
     }
@@ -406,7 +432,213 @@ public sealed class DiscordChatTests
         fplHandler.Requests.Should().BeEmpty();
     }
 
-    private static OpenCodeGoChatClient CreateChat(
+    [Test]
+    public async Task ReplyAsync_AllLiverpoolDefenders_RendersEveryMatchIncludingUnavailablePlayers()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+        using var model = new ModelHandler(
+            ToolCompletion("search_fpl_players", "roster", new { club = "Liverpool", position = "DEF", show_all = true }),
+            """{"choices":[{"message":{"role":"assistant","content":"Only Jacquet."}}]}""");
+        var chat = CreateChat(model, lookup);
+
+        // Act
+        var reply = await chat.ReplyAsync("Покажи всех защитников Ливерпуля в ФПЛ", addressedToBot: true,
+            SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Contain("Игроки FPL (3)").And.Contain("Ronald Araújo").And.Contain("Jérémy Jacquet")
+            .And.Contain("Conor Bradley · £4.9m · травма").And.NotContain("Curtis Jones").And.NotContain("Only Jacquet");
+        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
+    }
+
+    [Test]
+    public async Task ReplyAsync_CompleteListExceedsModelSample_RendersAllRows()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+        using var model = new ModelHandler(
+            ToolCompletion("search_fpl_players", "roster", new { position = "DEF", show_all = true }),
+            """{"choices":[{"message":{"role":"assistant","content":"Here is a shortlist."}}]}""");
+        var chat = CreateChat(model, lookup);
+
+        // Act
+        var reply = await chat.ReplyAsync("Show me all FPL defenders", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Contain("FPL players (60)").And.Contain("Player 9-9").And.NotContain("shortlist");
+        using var sample = JsonDocument.Parse(model.Requests[1].GetProperty("messages")[3].GetProperty("content").GetString()!);
+        sample.RootElement.GetProperty("players").GetArrayLength().Should().Be(20);
+        sample.RootElement.GetProperty("complete").GetBoolean().Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ReplyAsync_ModelAnswersSalahFromMemory_RejectsUnverifiedPick()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        const string modelAdvice = """{"choices":[{"message":{"role":"assistant","content":"Pick Mohamed Salah."}}]}""";
+        using var model = new ModelHandler(modelAdvice);
+        var chat = CreateChat(model, CreateLookup(client));
+        ChatReply previous = new("Pick Mohamed Salah.", [new("user", "Who should I captain?"), new("assistant", "Pick Mohamed Salah.")]);
+
+        // Act
+        var reply = await chat.ReplyAsync("Should I pick Salah?", addressedToBot: true,
+            SessionId, [previous], CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Be("I couldn't verify the requested FPL data.");
+        model.Requests.Should().ContainSingle();
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ReplyAsync_PlayerAbsentOrRemoved_RejectsRecommendationEvenWhenModelSubmitsAnId(bool removedPlayer)
+    {
+        // Arrange
+        using var handler = new FplHandler(removedPlayer: removedPlayer);
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+        using var model = new ModelHandler(
+            ToolCompletion("lookup_fpl_player", "salah", new { player_name = "Mohamed Salah" }),
+            Recommendation(removedPlayer ? 7 : 426, "pick"),
+            """{"choices":[{"message":{"role":"assistant","content":"Pick Mohamed Salah."}}]}""");
+        var chat = CreateChat(model, lookup);
+
+        // Act
+        var reply = await chat.ReplyAsync("Should I pick Salah?", addressedToBot: true, SessionId, history: [], CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Contain(removedPlayer ? "unselectable" : "No matching player");
+        reply.Text.Should().NotContain("Pick Mohamed Salah.");
+        model.Requests[2].GetProperty("messages")[5].GetProperty("content").GetString()
+            .Should().Contain("lack fresh, eligible FPL evidence");
+    }
+
+    [Test]
+    public async Task FindAsync_RecentStatsRequested_FetchesOnlyTheNamedPlayer()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+
+        // Act
+        var result = await lookup.FindAsync("Bruno Fernandes", null, CancellationToken.None, includeRecent: true);
+
+        // Assert
+        result.Player!.RecentMatches.Should().Equal(new FplRecentMatch(11, 90, 8), new FplRecentMatch(10, 78, 4));
+        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/", "/api/element-summary/426/");
+    }
+
+    [Test]
+    public async Task FindAsync_AmbiguousName_OffersCandidateIdsAndClubs()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+
+        // Act
+        var result = await lookup.FindAsync("Turner", null, CancellationToken.None);
+
+        // Assert
+        result.Player.Should().BeNull();
+        result.Candidates.Should().Equal(new FplPlayerCandidate(8, "Alex Turner", "Man Utd", "FWD"),
+            new FplPlayerCandidate(9, "David Turner", "Everton", "FWD"));
+    }
+
+    [Test]
+    public async Task Search_ClubPositionBudgetAndAvailability_ReturnsOnlyMatchingEligibleRows()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var lookup = await CreateWarmLookupAsync(client);
+
+        // Act
+        var result = lookup.Search(new("LIV", "DEF", 5.3m, true, null));
+
+        // Assert
+        result.Players.Should().ContainSingle().Which.Id.Should().Be(5);
+        result.Club.Should().Be("Liverpool");
+    }
+
+    [Test]
+    public async Task Search_RefreshFailsOrCatalogueIncomplete_RestartReadsLastGoodSnapshot()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var snapshots = CreateSnapshots();
+        var captureTime = _clock.Now;
+        await snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+        _clock.Now = captureTime.AddMinutes(31);
+        handler.IncompleteCatalogue = true;
+
+        // Act
+        Func<Task> refresh = () => snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+        await refresh.Should().ThrowAsync<InvalidDataException>();
+        var result = CreateLookup(client).Search(new("LIV", "DEF", 5.5m, false, 12));
+
+        // Assert
+        result.Players.Select(player => player.Id).Should().Equal(3, 5, 6);
+        result.Data!.CatalogueCapturedAt.Should().Be(captureTime);
+        result.Data.IsLastKnown.Should().BeTrue();
+        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/", "/api/bootstrap-static/");
+    }
+
+    [Test]
+    public async Task ReplyAsync_StaleCatalogueFromDisk_WithholdsCurrentPickAdvice()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        await CreateWarmLookupAsync(client);
+        _clock.Now = _clock.Now.AddMinutes(31);
+        using var model = new ModelHandler(BrunoToolCall, Recommendation(426, "captain"),
+            """{"choices":[{"message":{"role":"assistant","content":"Captain Bruno Fernandes."}}]}""");
+        var chat = CreateChat(model, CreateLookup(client));
+
+        // Act
+        var reply = await chat.ReplyAsync("Should I captain Bruno Fernandes?", addressedToBot: true, SessionId, history: [],
+            CancellationToken.None);
+
+        // Assert
+        reply!.Text.Should().Contain("couldn't verify").And.Contain("last known").And.NotContain("Captain Bruno");
+        handler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
+    }
+
+    [Test]
+    public async Task Search_NewSeasonWithoutFixtures_NeverJoinsPreviousSeasonFixtures()
+    {
+        // Arrange
+        using var handler = new FplHandler();
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://fpl.test") };
+        var snapshots = CreateSnapshots();
+        await snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+        handler.Start = SeasonStart.AddYears(1);
+        handler.FailFixtures = true;
+        _clock.Now = _clock.Now.AddMinutes(15);
+
+        // Act
+        Func<Task> refresh = () => snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+        await refresh.Should().ThrowAsync<FantasyPremierLeagueApiException>();
+        var result = CreateLookup(client).Search(new("Liverpool", "DEF", null, false, 12));
+
+        // Assert
+        result.Data!.Season.Should().Be("2027/28");
+        result.Data.FixturesCapturedAt.Should().BeNull();
+        result.Players.Should().OnlyContain(player => player.Fixtures.Count == 0);
+        result.Problem.Should().Be("FPL fixtures are temporarily unavailable.");
+    }
+
+    private OpenCodeGoChatClient CreateChat(
         HttpMessageHandler handler,
         IFplPlayerLookup lookup,
         ChatReasoningEffort effort = ChatReasoningEffort.Low,
@@ -419,7 +651,7 @@ public sealed class DiscordChatTests
             TavilyApiKey = searchHandler is null ? string.Empty : "test-tavily-key",
             ReasoningEffort = effort
         };
-        return new(factory, options, lookup, new TavilyWebSearchClient(factory, options, NullLogger<TavilyWebSearchClient>.Instance),
+        return new(factory, options, lookup, new TavilyWebSearchClient(factory, options, NullLogger<TavilyWebSearchClient>.Instance), _clock,
             NullLogger<OpenCodeGoChatClient>.Instance);
     }
 
@@ -443,9 +675,50 @@ public sealed class DiscordChatTests
         }
     });
 
-    private static FplPlayerLookup CreateLookup(HttpClient client) =>
-        new(new FantasyPremierLeagueClient(client, new FantasyPremierLeagueOptions(), NullLogger<FantasyPremierLeagueClient>.Instance),
-            new FixedTimeProvider(), NullLogger<FplPlayerLookup>.Instance);
+    private static string Recommendation(int playerId, string action) =>
+        ToolCompletion("recommend_fpl_players", "recommend", new { recommendations = new[] { new { player_id = playerId, action } } });
+
+    private static string ToolCompletion<T>(string name, string id, T arguments) => JsonSerializer.Serialize(new
+    {
+        choices = new[]
+        {
+            new
+            {
+                message = new
+                {
+                    role = "assistant",
+                    tool_calls = new[] { new { id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } } }
+                }
+            }
+        }
+    });
+
+    private FplChatSnapshots CreateSnapshots() =>
+        new(new SqliteFplChatSnapshotStore(Path.Combine(_directory, "fpl-chat-snapshots.db")),
+            _clock, NullLogger<FplChatSnapshots>.Instance);
+
+    private static FantasyPremierLeagueClient CreateFplClient(HttpClient client) =>
+        new(client, new FantasyPremierLeagueOptions(), NullLogger<FantasyPremierLeagueClient>.Instance);
+
+    private FplPlayerLookup CreateLookup(HttpClient client, FplChatSnapshots? snapshots = null) =>
+        new(snapshots ?? CreateSnapshots(), CreateFplClient(client), new DiscordChatOptions(), _clock,
+            NullLogger<FplPlayerLookup>.Instance);
+
+    private async Task<FplPlayerLookup> CreateWarmLookupAsync(HttpClient client, bool failFixtures = false)
+    {
+        var snapshots = CreateSnapshots();
+        if (failFixtures)
+        {
+            Func<Task> refresh = () => snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+            await refresh.Should().ThrowAsync<FantasyPremierLeagueApiException>();
+        }
+        else
+        {
+            await snapshots.RefreshAsync(CreateFplClient(client), CancellationToken.None);
+        }
+
+        return CreateLookup(client, snapshots);
+    }
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
     {
@@ -513,39 +786,109 @@ public sealed class DiscordChatTests
         }
     }
 
-    private sealed class FplHandler(bool fail = false, bool failFixtures = false) : HttpMessageHandler
+    private sealed class FplHandler(bool fail = false, bool failFixtures = false, bool removedPlayer = false) : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
+
+        public bool IncompleteCatalogue { get; set; }
+
+        public bool FailFixtures { get; set; } = failFixtures;
+
+        public DateTimeOffset Start { get; set; } = SeasonStart;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add(path);
-            if (fail || (failFixtures && path.StartsWith("/api/fixtures/", StringComparison.Ordinal)))
+            if (fail || (FailFixtures && path.StartsWith("/api/fixtures/", StringComparison.Ordinal)))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             }
 
             return Task.FromResult(path switch
             {
-                "/api/bootstrap-static/" => JsonResponse("""
-                    {"events":[{"id":11,"deadline_time_epoch":10},{"id":12,"deadline_time_epoch":1000}],
-                     "elements":[{"id":426,"team":1,"web_name":"B.Fernandes","first_name":"Bruno","second_name":"Borges Fernandes","form":"5.6","status":"a","now_cost":93},
-                                 {"id":525,"team":2,"web_name":"Fernandes","first_name":"Mateus","second_name":"Fernandes","form":"4.2","status":"a"},
-                                 {"id":452,"team":1,"web_name":"Bruno G.","first_name":"Bruno","second_name":"Guimarães Rodriguez Moura"},
-                                 {"id":27,"team":1,"web_name":"G.Jesus","first_name":"Gabriel","second_name":"Fernando de Jesus"}],
-                     "teams":[{"id":1,"name":"Man Utd"},{"id":2,"name":"Everton"}]}
-                    """),
-                "/api/fixtures/?event=12" => JsonResponse("""
-                    [{"id":120,"event":12,"team_h":1,"team_a":2,"team_h_difficulty":2}]
-                    """),
+                "/api/bootstrap-static/" => JsonResponse(JsonSerializer.Serialize(Catalogue())),
+                "/api/fixtures/" => JsonResponse(JsonSerializer.Serialize(Fixtures())),
+                "/api/element-summary/426/" => JsonResponse(JsonSerializer.Serialize(new
+                {
+                    history = new[]
+                    {
+                        new PlayerHistoryMatch(10, Start.AddDays(64), 78, 4),
+                        new PlayerHistoryMatch(11, Start.AddDays(71), 90, 8)
+                    }
+                })),
                 _ => throw new InvalidOperationException($"Unexpected FPL request {path}.")
             });
         }
+
+        private BootstrapStaticResponse Catalogue()
+        {
+            var teams = Enumerable.Range(1, 20).Select(id => new PremierLeagueTeam
+            {
+                Id = id,
+                Name = id switch { 1 => "Man Utd", 2 => "Everton", 3 => "Liverpool", 4 => "Leeds", _ => $"Club {id}" },
+                ShortName = id == 3 ? "LIV" : string.Empty
+            }).ToList();
+            List<PremierLeagueElement> players =
+            [
+                new() { Id = 426, TeamId = 1, ElementType = 3, WebName = "B.Fernandes", FirstName = "Bruno", SecondName = "Borges Fernandes",
+                    Form = "5.6", Status = "a", NowCost = 93, Minutes = 990, Starts = 11, TotalPoints = 71 },
+                new() { Id = 525, TeamId = 2, ElementType = 3, WebName = "Fernandes", FirstName = "Mateus", SecondName = "Fernandes",
+                    Form = "4.2", Status = "a" },
+                new() { Id = 452, TeamId = 1, ElementType = 3, WebName = "Bruno G.", FirstName = "Bruno", SecondName = "Guimarães Rodriguez Moura" },
+                new() { Id = 27, TeamId = 1, ElementType = 4, WebName = "G.Jesus", FirstName = "Gabriel", SecondName = "Fernando de Jesus" },
+                new() { Id = 3, TeamId = 3, ElementType = 2, FirstName = "Ronald", SecondName = "Araújo", NowCost = 55, Status = "a", TotalPoints = 42 },
+                new() { Id = 5, TeamId = 3, ElementType = 2, FirstName = "Jérémy", SecondName = "Jacquet", NowCost = 52, Status = "a", TotalPoints = 38 },
+                new() { Id = 6, TeamId = 3, ElementType = 2, FirstName = "Conor", SecondName = "Bradley", NowCost = 49, Status = "i", ChanceOfPlayingNextRound = 0, TotalPoints = 5 },
+                new() { Id = 10, TeamId = 3, ElementType = 3, FirstName = "Curtis", SecondName = "Jones", Status = "a" },
+                new() { Id = 8, TeamId = 1, ElementType = 4, FirstName = "Alex", SecondName = "Turner", Status = "a" },
+                new() { Id = 9, TeamId = 2, ElementType = 4, FirstName = "David", SecondName = "Turner", Status = "a" }
+            ];
+            if (removedPlayer)
+            {
+                players.Add(new() { Id = 7, TeamId = 3, ElementType = 3, FirstName = "Mohamed", SecondName = "Salah", Removed = true, Status = "a" });
+            }
+
+            players.AddRange(teams.SelectMany(team => Enumerable.Range(0, 11).Select(index => new PremierLeagueElement
+            {
+                Id = 1000 + (team.Id * 20) + index,
+                TeamId = team.Id,
+                ElementType = team.Id == 3 && index % 4 == 1 ? 3 : (index % 4) + 1,
+                WebName = $"Player {team.Id}-{index}",
+                Status = "a"
+            })));
+
+            return new()
+            {
+                Teams = teams,
+                Elements = IncompleteCatalogue ? [] : players,
+                Events = Enumerable.Range(1, 38).Select(id => new PremierLeagueEvent
+                {
+                    Id = id,
+                    DeadlineTimeEpoch = Start.AddDays((id - 1) * 7).ToUnixTimeSeconds()
+                }).ToList()
+            };
+        }
+
+        private static IEnumerable<PremierLeagueFixture> Fixtures() =>
+            from home in Enumerable.Range(1, 20)
+            from away in Enumerable.Range(1, 20)
+            where home != away
+            select new PremierLeagueFixture
+            {
+                Id = (home * 20) + away,
+                HomeTeamId = home,
+                AwayTeamId = away,
+                HomeTeamDifficulty = 2,
+                AwayTeamDifficulty = 3,
+                EventId = (home, away) switch { (1, 2) or (3, 4) => 12, (4, 3) => null, _ => 1 }
+            };
     }
 
-    private sealed class FixedTimeProvider : TimeProvider
+    private sealed class TestTimeProvider : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(100);
+        public DateTimeOffset Now { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

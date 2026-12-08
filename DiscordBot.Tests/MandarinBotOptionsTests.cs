@@ -31,6 +31,8 @@ public sealed class MandarinBotOptionsTests
         options.Chat.Enabled.Should().BeFalse();
         options.Chat.TavilyApiKey.Should().BeEmpty();
         options.Chat.ReasoningEffort.Should().Be(ChatReasoningEffort.Low);
+        options.Chat.FplRefreshInterval.Should().Be(TimeSpan.FromMinutes(15));
+        options.Chat.FplMaxDataAge.Should().Be(TimeSpan.FromMinutes(30));
         new NotificationTargetOptions().MentionEveryone.Should().BeFalse();
         options.Schedules.FplGameweekRecap.Enabled.Should().BeFalse();
         options.Schedules.FplLiveInsights.Enabled.Should().BeFalse();
@@ -99,6 +101,32 @@ public sealed class MandarinBotOptionsTests
 
         // Assert
         result.Failures.Should().Contain(failure => failure.Contains(expectedPath));
+    }
+
+    [TestCase(0, 30)]
+    [TestCase(31, 30)]
+    public void Validate_ChatRefreshIntervalOutsideFreshnessWindow_ReturnsActionablePath(int refreshMinutes, int maxAgeMinutes)
+    {
+        // Arrange
+        var options = new MandarinBotOptions
+        {
+            Discord = new DiscordOptions { Token = "test-token" },
+            Chat = new DiscordChatOptions
+            {
+                Enabled = true,
+                OpenCodeGoApiKey = "test-api-key",
+                ChannelIds = [42UL],
+                FplRefreshInterval = TimeSpan.FromMinutes(refreshMinutes),
+                FplMaxDataAge = TimeSpan.FromMinutes(maxAgeMinutes)
+            }
+        };
+        var validator = new MandarinBotOptionsValidator(requireOperationalConfiguration: false);
+
+        // Act
+        var result = validator.Validate(null, options);
+
+        // Assert
+        result.Failures.Should().Contain(failure => failure.Contains("Bot:Chat:FplRefreshInterval"));
     }
 
     [Test]

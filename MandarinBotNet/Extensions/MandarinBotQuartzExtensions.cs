@@ -35,6 +35,19 @@ public static class MandarinBotQuartzExtensions
         var schedules = options.Schedules;
         var timeZone = JobSchedules.GetTimeZone(schedules);
 
+        if (options.Chat.Enabled)
+        {
+            var job = new JobKey("FplChatRefresh");
+            quartzOptions.AddJob<FplChatRefreshJob>(builder => builder.WithIdentity(job));
+            quartzOptions.AddTrigger(trigger => trigger
+                .WithIdentity("FplChatRefreshTrigger")
+                .ForJob(job)
+                .StartNow()
+                .WithSimpleSchedule(schedule => schedule
+                    .WithInterval(options.Chat.FplRefreshInterval)
+                    .RepeatForever()));
+        }
+
         if (schedules.PremierLeagueNotifications.Enabled)
         {
             AddScheduledJob<PremierLeagueNotificationJob>(

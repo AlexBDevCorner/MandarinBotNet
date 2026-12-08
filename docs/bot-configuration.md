@@ -26,7 +26,7 @@ sides configured, Discord will not deliver member-join events.
 Chat is disabled by default. To try it in a test channel, enable **Message
 Content Intent** under **Applications > your application > Bot > Privileged
 Gateway Intents** in the Discord Developer Portal. Give the bot permission to
-view the channel, read message history, and send messages. Supply these values
+view the channel, read message history, send messages, and attach files for long FPL lists. Supply these values
 through the runtime configuration and restart the bot:
 
 ```dotenv
@@ -65,14 +65,25 @@ To add a mode, add an entry to `Modes` in
 [`ChatPrompts.cs`](../DiscordBot/Chat/ChatPrompts.cs) with a unique key, a yes/no
 question for Jev, and the instructions DeepSeek should use for that topic.
 
-The bot can check FPL fixtures, form, current player prices and availability. It
-reuses FPL data for up to five minutes and limits how often it tries to respond
-in each channel. Generated replies follow the language of the incoming message.
+The bot can look up named players or query the full FPL list by club, position,
+price and availability. It can show every match, including flagged players, and
+attaches the full results when they exceed Discord's message limit. Player facts
+include current price, availability, form, season points, minutes and starts.
+Recent match minutes and points can be checked for individual players.
+
+When chat is enabled, Quartz refreshes the player catalogue and fixtures on
+startup and every 15 minutes. The snapshots are stored in
+`data/fpl-chat-snapshots.db` and reused after a restart. Replies identify the
+season and data timestamp. After 30 minutes the bot labels the catalogue as
+last known and withholds current pick advice. You can override these defaults
+with `Bot__Chat__FplRefreshInterval=00:15:00` and
+`Bot__Chat__FplMaxDataAge=00:30:00`. The refresh interval must be positive
+and no longer than the maximum data age.
 
 Set `Bot__Chat__TavilyApiKey` in runtime configuration to enable public web
 search. The bot sends focused search queries to Tavily and can cite the results
 in Discord. A reply can combine FPL lookups with follow-up web searches. The
-research phase runs for up to two minutes or 12 tool calls across both tools,
+research phase runs for up to two minutes or 12 tool calls,
 with time for a final answer using the evidence gathered. Tell participants
 that public search queries may be sent to Tavily when enabling web search.
 [Tavily Search documentation](https://docs.tavily.com/documentation/api-reference/endpoint/search)
