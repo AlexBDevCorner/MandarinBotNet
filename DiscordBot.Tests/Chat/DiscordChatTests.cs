@@ -63,11 +63,13 @@ public sealed class DiscordChatTests
         decision.GetProperty("state").GetProperty("latest_message").GetString().Should().Be(text);
         var questions = decision.GetProperty("questions");
         questions.GetProperty("fpl").GetProperty("type").GetString().Should().Be("noul");
-        questions.GetProperty("public_affairs").GetProperty("type").GetString().Should().Be("noul");
+        var publicAffairsQuestion = questions.GetProperty("public_affairs");
+        publicAffairsQuestion.GetProperty("type").GetString().Should().Be("noul");
+        publicAffairsQuestion.GetProperty("instructions").GetString().Should().Contain("religion").And.Contain("geopolitics");
         var prompt = model.Requests.Should().ContainSingle().Which.GetProperty("messages")[0].GetProperty("content").GetString()!;
-        prompt.Should().Contain("Help with whatever");
+        prompt.Should().Contain("Outside FPL, be lively and opinionated");
         prompt.Contains("For captaincy advice", StringComparison.Ordinal).Should().Be(includeFpl);
-        prompt.Contains("For politics and public affairs", StringComparison.Ordinal).Should().Be(includePublicAffairs);
+        prompt.Contains("progressive, socially liberal stance", StringComparison.Ordinal).Should().Be(includePublicAffairs);
     }
 
     [TestCase(HttpStatusCode.ServiceUnavailable, "{}")]
