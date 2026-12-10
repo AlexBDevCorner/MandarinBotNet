@@ -37,8 +37,7 @@ Bot__Chat__ReasoningEffort=Low
 ```
 
 Create an API key in the [OpenCode Console](https://opencode.ai/console) for
-the workspace with your Go subscription. DeepSeek V4.1 Flash requires the
-workspace's **Settings > Privacy > Regions** setting to allow **Global**.
+the workspace with your Go subscription.
 Keep **Extra Usage** off on the Go page if you want requests to stop at the
 subscription limit. [OpenCode Go settings](https://opencode.ai/docs/console/go/)
 
@@ -50,26 +49,26 @@ continue a shared conversation by replying directly to one of the bot's answers
 in that chain. The first answer and its prompt start the shared history.
 
 Candidate messages and up to 12 recent exchanges from the matching conversation
-go to OpenCode Go, which serves DeepSeek V4.1 Flash for chat. Conversation
+go to OpenCode Go, which serves Kimi K3 for chat. Conversation
 history expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
-If DeepSeek returns HTTP 503 or an inference rate limit, the bot switches to
+If Kimi returns HTTP 503 or an inference rate limit, the bot switches to
 GLM-5.3-Flash for that reply. The fallback uses the same Go key, prompt, and
-research already gathered. A subsequent Discord message starts with DeepSeek
+research already gathered. A subsequent Discord message starts with Kimi
 again. An explicit Go usage-limit error skips the fallback because the models
 share the subscription allowance.
 
 Before generating a reply, the bot sends Jev the latest message and the previous
 question and answer, when available. It uses the same OpenCode Go key. Jev checks
-for FPL and public affairs, including politics. DeepSeek receives the shared chat
+for FPL and public affairs, including politics. The reply model receives the shared chat
 prompt with the instructions for any applicable topics. A mixed question can use
 both sets of instructions. If Jev is unsure or unavailable, the bot keeps the
-relevant guidance available and continues to DeepSeek.
+relevant guidance available and continues to the reply model.
 
 To add a mode, add an entry to `Modes` in
 [`ChatPrompts.cs`](../DiscordBot/Chat/ChatPrompts.cs) with a unique key, a yes/no
-question for Jev, and the instructions DeepSeek should use for that topic.
+question for Jev, and the instructions the reply model should use for that topic.
 
 The bot can look up named players or query the full FPL list by club, position,
 price and availability. It can show every match, including flagged players, and
@@ -94,9 +93,10 @@ with time for a final answer using the evidence gathered. Tell participants
 that public search queries may be sent to Tavily when enabling web search.
 [Tavily Search documentation](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 
-Thinking defaults to `Low`. Set `Bot__Chat__ReasoningEffort` to `High` or `Max`
-for more reasoning, or `None` to turn thinking off. Higher effort can use more
-of your Go allowance and take longer to answer.
+Kimi K3 uses `Max` reasoning. `Bot__Chat__ReasoningEffort` controls GLM fallback
+requests and defaults to `Low`. Use `High` or `Max` for more GLM reasoning, or
+`None` to turn GLM thinking off. Higher effort can use more of your Go
+allowance and take longer to answer.
 
 ## Production environment
 
