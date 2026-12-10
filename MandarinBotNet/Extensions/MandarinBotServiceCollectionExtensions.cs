@@ -64,10 +64,9 @@ public static class MandarinBotServiceCollectionExtensions
         services.AddSingleton(new SqliteFplChatSnapshotStore(MandarinBotDataPaths.FplChatSnapshotDatabasePath));
         services.AddSingleton<FplChatSnapshots>();
         services.AddSingleton<IFplPlayerLookup, FplPlayerLookup>();
-        services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, (provider, client) =>
+        services.AddHttpClient(OpenCodeGoChatClient.HttpClientName, client =>
         {
-            var effort = provider.GetRequiredService<DiscordChatOptions>().ReasoningEffort;
-            client.Timeout = TimeSpan.FromSeconds(effort == ChatReasoningEffort.None ? 10 : 30);
+            client.Timeout = TimeSpan.FromSeconds(60);
         }).RedactLoggedHeaders(["Authorization"]);
         services.AddHttpClient(TavilyWebSearchClient.HttpClientName, client =>
         {

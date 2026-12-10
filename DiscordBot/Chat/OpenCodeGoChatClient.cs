@@ -20,7 +20,7 @@ public sealed class OpenCodeGoChatClient(
     private const int MaxToolCalls = 12;
     private const int MaxRosterRowsForModel = 20;
     private const string NoReply = "NO_REPLY";
-    private const string PrimaryModel = "deepseek-v4.1-flash";
+    private const string PrimaryModel = "kimi-k3";
     private const string FallbackModel = "glm-5.3-flash";
     private const string FplToolName = "lookup_fpl_player";
     private const string FplRosterToolName = "search_fpl_players";
@@ -136,7 +136,8 @@ public sealed class OpenCodeGoChatClient(
             throw new InvalidDataException("OpenCode Go returned no reply text.");
         }
 
-        messages.Add(reply with { Content = Truncate(replyText, MaxReplyLength) });
+        // Kimi expects its original assistant messages when replaying conversation history.
+        messages.Add(reply);
         return new(replyText, messages.GetRange(turnStart, messages.Count - turnStart));
     }
 
@@ -158,7 +159,7 @@ public sealed class OpenCodeGoChatClient(
             {
                 latest_message = text,
                 previous_question = previous?.Messages.FirstOrDefault()?.Content,
-                previous_answer = previous?.Messages.LastOrDefault()?.Content
+                previous_answer = previous is null ? null : Truncate(previous.Text, MaxReplyLength)
             },
             questions = ChatPrompts.RoutingQuestions
         }, options: JsonOptions);
@@ -271,16 +272,22 @@ public sealed class OpenCodeGoChatClient(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.OpenCodeGoApiKey);
         request.Headers.UserAgent.ParseAdd("MandarinBotNet/1.0");
         request.Headers.Add("x-opencode-session", route.SessionId.ToString("N"));
-        var effort = options.ReasoningEffort;
+        var useKimi = route.Model == PrimaryModel;
+        var effort = useKimi ? ChatReasoningEffort.Max : options.ReasoningEffort;
+        // A GLM reply with thinking disabled still needs a reasoning field in Kimi's history.
+        var requestMessages = useKimi
+            ? messages.Select(message => message is { Role: "assistant", ReasoningContent: null }
+                ? message with { ReasoningContent = string.Empty }
+                : message)
+            : messages;
         // GLM accepts automatic tool selection. Omit tools entirely when requesting a final answer.
-        var toolChoice = allowTools ? "auto" : route.Model == PrimaryModel ? "none" : null;
+        var toolChoice = allowTools ? "auto" : useKimi ? "none" : null;
         request.Content = JsonContent.Create(new
         {
             model = route.Model,
-            messages,
-            thinking = new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
-            reasoning_effort = route.Model == FallbackModel && effort == ChatReasoningEffort.None
-                ? null : effort.ToString().ToLowerInvariant(),
+            messages = requestMessages,
+            thinking = useKimi ? null : new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
+            reasoning_effort = effort == ChatReasoningEffort.None ? null : effort.ToString().ToLowerInvariant(),
             max_tokens = effort switch
             {
                 ChatReasoningEffort.None => 250,
