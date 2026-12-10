@@ -49,13 +49,13 @@ continue a shared conversation by replying directly to one of the bot's answers
 in that chain. The first answer and its prompt start the shared history.
 
 Candidate messages and up to 12 recent exchanges from the matching conversation
-go to OpenCode Go, which serves Kimi K3 for chat. Conversation
+go to OpenCode Go, which serves StepFun Step 5 for chat. Conversation
 history expires 45 minutes after the last bot reply and clears when the bot restarts.
 Let participants know before enabling chat in a shared channel.
 
-If Kimi returns HTTP 503 or an inference rate limit, the bot switches to
+If Step 5 returns HTTP 503 or an inference rate limit, the bot switches to
 GLM-5.3-Flash for that reply. The fallback uses the same Go key, prompt, and
-research already gathered. A subsequent Discord message starts with Kimi
+research already gathered. A subsequent Discord message starts with Step 5
 again. An explicit Go usage-limit error skips the fallback because the models
 share the subscription allowance.
 
@@ -93,10 +93,10 @@ with time for a final answer using the evidence gathered. Tell participants
 that public search queries may be sent to Tavily when enabling web search.
 [Tavily Search documentation](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 
-Kimi K3 uses `Max` reasoning. `Bot__Chat__ReasoningEffort` controls GLM fallback
-requests and defaults to `Low`. Use `High` or `Max` for more GLM reasoning, or
-`None` to turn GLM thinking off. Higher effort can use more of your Go
-allowance and take longer to answer.
+Step 5 uses the provider's default reasoning. `Bot__Chat__ReasoningEffort`
+controls GLM fallback requests and defaults to `Low`. Use `High` or `Max` for
+more GLM reasoning, or `None` to turn GLM thinking off. Higher effort can use
+more of your Go allowance and take longer to answer.
 
 ## Production environment
 

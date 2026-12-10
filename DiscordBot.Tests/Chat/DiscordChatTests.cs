@@ -138,8 +138,7 @@ public sealed class DiscordChatTests
         fplHandler.Requests.Should().Equal("/api/bootstrap-static/", "/api/fixtures/");
         model.Requests.Should().HaveCount(3);
         var firstRequest = model.Requests[0];
-        firstRequest.GetProperty("model").GetString().Should().Be("kimi-k3");
-        firstRequest.GetProperty("reasoning_effort").GetString().Should().Be("max");
+        firstRequest.GetProperty("model").GetString().Should().Be("step-5");
         firstRequest.GetProperty("messages")[1].GetProperty("content").GetString().Should().Be(BrunoMessage);
         firstRequest.GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("function").GetProperty("name").GetString())
             .Should().Equal("lookup_fpl_player", "search_fpl_players", "recommend_fpl_players");
@@ -243,7 +242,8 @@ public sealed class DiscordChatTests
         (reply?.Text).Should().Be("Here is what I could verify.");
         search.Queries.Should().HaveCount(12);
         var finalRequest = model.Requests[1];
-        finalRequest.GetProperty("tool_choice").GetString().Should().Be("none");
+        finalRequest.TryGetProperty("tool_choice", out _).Should().BeFalse();
+        finalRequest.TryGetProperty("tools", out _).Should().BeFalse();
         var toolMessages = finalRequest.GetProperty("messages").EnumerateArray().Skip(3).ToArray();
         toolMessages.Should().HaveCount(13);
         toolMessages[^1].GetProperty("tool_call_id").GetString().Should().Be("case_13");
@@ -275,7 +275,7 @@ public sealed class DiscordChatTests
     [TestCase(ChatReasoningEffort.Low, "low", "enabled")]
     [TestCase(ChatReasoningEffort.High, "high", "enabled")]
     [TestCase(ChatReasoningEffort.Max, "max", "enabled")]
-    public async Task ReplyAsync_ConfiguredReasoning_UsesMaxForKimiAndConfiguredEffortForGlm(
+    public async Task ReplyAsync_ConfiguredReasoning_UsesProviderDefaultForStep5AndConfiguredEffortForGlm(
         ChatReasoningEffort effort, string? expectedEffort, string expectedMode)
     {
         // Arrange
@@ -292,7 +292,7 @@ public sealed class DiscordChatTests
         // Assert
         model.Requests.Should().HaveCount(2);
         var primary = model.Requests[0];
-        primary.GetProperty("reasoning_effort").GetString().Should().Be("max");
+        primary.TryGetProperty("reasoning_effort", out _).Should().BeFalse();
         primary.TryGetProperty("thinking", out _).Should().BeFalse();
         var fallback = model.Requests[1];
         (fallback.TryGetProperty("reasoning_effort", out var configuredEffort) ? configuredEffort.GetString() : null)
@@ -440,7 +440,7 @@ public sealed class DiscordChatTests
 
     [TestCase(HttpStatusCode.TooManyRequests)]
     [TestCase(HttpStatusCode.ServiceUnavailable)]
-    public async Task ReplyAsync_KimiTemporarilyUnavailable_UsesGlmForOneTurn(HttpStatusCode unavailable)
+    public async Task ReplyAsync_Step5TemporarilyUnavailable_UsesGlmForOneTurn(HttpStatusCode unavailable)
     {
         // Arrange
         using var fplHandler = new FplHandler();
@@ -459,7 +459,7 @@ public sealed class DiscordChatTests
         // Assert
         first!.Text.Should().Be("Hello!");
         model.Requests.Select(request => request.GetProperty("model").GetString())
-            .Should().Equal("kimi-k3", "glm-5.3-flash", "kimi-k3");
+            .Should().Equal("step-5", "glm-5.3-flash", "step-5");
         var fallback = model.Requests[1];
         fallback.GetProperty("messages").GetRawText().Should().Be(model.Requests[0].GetProperty("messages").GetRawText());
         fallback.GetProperty("thinking").GetProperty("type").GetString().Should().Be("disabled");
@@ -467,11 +467,11 @@ public sealed class DiscordChatTests
         fallback.GetProperty("tool_choice").GetString().Should().Be("auto");
         var replayedAnswer = model.Requests[2].GetProperty("messages")[2];
         replayedAnswer.GetProperty("content").GetString().Should().Be("Hello!");
-        replayedAnswer.GetProperty("reasoning_content").GetString().Should().BeEmpty();
+        replayedAnswer.TryGetProperty("reasoning_content", out _).Should().BeFalse();
     }
 
     [Test]
-    public async Task ReplyAsync_KimiFailsDuringResearch_GlmKeepsEvidenceAndFinishesWithToolsDisabled()
+    public async Task ReplyAsync_Step5FailsDuringResearch_GlmKeepsEvidenceAndFinishesWithToolsDisabled()
     {
         // Arrange
         using var fplHandler = new FplHandler();
@@ -494,7 +494,7 @@ public sealed class DiscordChatTests
         // Assert
         reply!.Text.Should().Be("Here is what I could verify.");
         model.Requests.Select(request => request.GetProperty("model").GetString())
-            .Should().Equal("kimi-k3", "kimi-k3", "glm-5.3-flash", "glm-5.3-flash");
+            .Should().Equal("step-5", "step-5", "glm-5.3-flash", "glm-5.3-flash");
         model.Requests[2].GetProperty("messages")[3].GetProperty("content").GetString().Should().Contain("case-update");
         model.Requests[2].GetProperty("reasoning_effort").GetString().Should().Be("low");
         search.Queries.Should().Equal(new[] { CitySearch }.Concat(searches.Take(11).Select(item => item.Item1)));
@@ -543,7 +543,7 @@ public sealed class DiscordChatTests
         var error = await act.Should().ThrowAsync<HttpRequestException>();
         error.Which.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         model.Requests.Select(request => request.GetProperty("model").GetString())
-            .Should().Equal("kimi-k3", "glm-5.3-flash");
+            .Should().Equal("step-5", "glm-5.3-flash");
     }
 
     [Test]
