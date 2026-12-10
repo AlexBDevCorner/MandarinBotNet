@@ -20,7 +20,7 @@ public sealed class OpenCodeGoChatClient(
     private const int MaxToolCalls = 12;
     private const int MaxRosterRowsForModel = 20;
     private const string NoReply = "NO_REPLY";
-    private const string PrimaryModel = "kimi-k3";
+    private const string PrimaryModel = "step-5";
     private const string FallbackModel = "glm-5.3-flash";
     private const string FplToolName = "lookup_fpl_player";
     private const string FplRosterToolName = "search_fpl_players";
@@ -136,7 +136,7 @@ public sealed class OpenCodeGoChatClient(
             throw new InvalidDataException("OpenCode Go returned no reply text.");
         }
 
-        // Kimi expects its original assistant messages when replaying conversation history.
+        // Preserve the original assistant message for later model requests.
         messages.Add(reply);
         return new(replyText, messages.GetRange(turnStart, messages.Count - turnStart));
     }
@@ -272,22 +272,13 @@ public sealed class OpenCodeGoChatClient(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.OpenCodeGoApiKey);
         request.Headers.UserAgent.ParseAdd("MandarinBotNet/1.0");
         request.Headers.Add("x-opencode-session", route.SessionId.ToString("N"));
-        var useKimi = route.Model == PrimaryModel;
-        var effort = useKimi ? ChatReasoningEffort.Max : options.ReasoningEffort;
-        // A GLM reply with thinking disabled still needs a reasoning field in Kimi's history.
-        var requestMessages = useKimi
-            ? messages.Select(message => message is { Role: "assistant", ReasoningContent: null }
-                ? message with { ReasoningContent = string.Empty }
-                : message)
-            : messages;
-        // GLM accepts automatic tool selection. Omit tools entirely when requesting a final answer.
-        var toolChoice = allowTools ? "auto" : useKimi ? "none" : null;
+        ChatReasoningEffort? effort = route.Model == FallbackModel ? options.ReasoningEffort : null;
         request.Content = JsonContent.Create(new
         {
             model = route.Model,
-            messages = requestMessages,
-            thinking = useKimi ? null : new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
-            reasoning_effort = effort == ChatReasoningEffort.None ? null : effort.ToString().ToLowerInvariant(),
+            messages,
+            thinking = effort is null ? null : new { type = effort == ChatReasoningEffort.None ? "disabled" : "enabled" },
+            reasoning_effort = effort is null or ChatReasoningEffort.None ? null : effort.Value.ToString().ToLowerInvariant(),
             max_tokens = effort switch
             {
                 ChatReasoningEffort.None => 250,
@@ -295,8 +286,8 @@ public sealed class OpenCodeGoChatClient(
                 ChatReasoningEffort.High => 4096,
                 _ => 8192
             },
-            tools = toolChoice is null ? null : webSearch.Enabled ? AllTools : FplTools,
-            tool_choice = toolChoice
+            tools = allowTools ? webSearch.Enabled ? AllTools : FplTools : null,
+            tool_choice = allowTools ? "auto" : null
         }, options: JsonOptions);
 
         return await client.SendAsync(request, cancellationToken);
